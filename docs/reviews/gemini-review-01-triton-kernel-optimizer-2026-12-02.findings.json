@@ -1,0 +1,169 @@
+{
+  "plan": "specs/01-triton-kernel-optimizer/SPEC.md",
+  "requested_model": "gemini-4-hydrogen",
+  "used_model": "gemini-4-hydrogen",
+  "findings": [
+    {
+      "num": "1",
+      "severity": "BLOCKER",
+      "persona": "Tech Lead",
+      "section": "`## 2. Non-goals` vs. `## 4. Data contracts (EvidenceRecord fields this spec emits)`",
+      "finding": "\u00a72 forbids changing Makefile targets, the Modal two-plane pattern, or pipeline ordering, yet \u00a74 requires a run script executing after `make pipeline` and `make ncu` to append `EvidenceRecord` rows (including `dump_ir` and `TRITON_INTERPRET=1` controls) to the results volume while zero spec code exists.",
+      "fix": "Remove the Makefile/pipeline freeze from \u00a72 and define an explicit `make evidence` target (and `infra/app.py::emit_evidence` entrypoint) that chains `pipeline`, `dump_ir`, `ncu`, and interpreter controls into the results volume.",
+      "falsified_by": "`Makefile` and `infra/app.py` already contain an unmodified emission hook that aggregates `pipeline`, `dump_ir`, `ncu`, and `TRITON_INTERPRET=1` outputs onto the results volume."
+    },
+    {
+      "num": "2",
+      "severity": "MAJOR",
+      "persona": "Tech Lead",
+      "section": "`## 3. Interface`, `## 5. Implementation plan` (S1) vs. `## 4. Data contracts` (`device`)",
+      "finding": "\u00a73 CLI and \u00a75 S1 gate parity on `OHLALA_GPU=L4`, whereas \u00a74 pins `EvidenceRecord.device` to `A100-40GB default; OHLALA_BENCH_GPU` and relies on `pipeline` (`parity -> bench`). Running `pipeline` on L4 records wrong-SKU timings; running it on A100 leaves L4 parity untested and invalidates L4-tuned `autotune_configs()` across SM89 vs. SM80.",
+      "fix": "Pin `OHLALA_GPU=L4` for `parity` CI and `OHLALA_BENCH_GPU=A100-40GB` for `pipeline` + `ncu`, require A100 parity inside `pipeline` plus a separate L4 parity gate, and key `EvidenceRecord` rows and autotune caches by `device`/`sm_arch`.",
+      "falsified_by": "`infra/app.py::pipeline` executes `parity` on `OHLALA_GPU` and dispatches `bench`/`ncu` to `OHLALA_BENCH_GPU` using separate per-architecture autotune caches."
+    },
+    {
+      "num": "3",
+      "severity": "MAJOR",
+      "persona": "Tech Lead",
+      "section": "`## 4. Data contracts` (`controls`) & `## 6. Acceptance gates` (`G-parity`)",
+      "finding": "Running `TRITON_INTERPRET=1` across the full parity suite (`G-parity`), including the flash-attn `(b, hq, hkv, len, dim)` matrix and `@triton.autotune`, executes Python block loops per CTA on CPU and will time out Modal runners or fail autotuning.",
+      "fix": "Restrict `TRITON_INTERPRET=1` in `G-parity` and `controls` to a pinned micro-shape smoke test (`b=1, hq=2, hkv=1, len<=64, dim=64`) with autotuning bypassed to a single small block config.",
+      "falsified_by": "A timed `TRITON_INTERPRET=1` execution of the full `test_parity.py` matrix completing inside Modal's container timeout (<10 min) with autotune enabled."
+    },
+    {
+      "num": "4",
+      "severity": "MAJOR",
+      "persona": "Tech Lead",
+      "section": "`## 3. Interface` (`ncu`)",
+      "finding": "`infra/app.py::ncu` relies on `--launch-skip past autotune`, which skips the target kernel whenever `pipeline` has already warmed the autotune cache (kernel launches on invocation #1); additionally, standard Modal GPU containers restrict `CAP_SYS_ADMIN` performance counters required by Nsight Compute.",
+      "fix": "Pass the winning config explicitly in `infra/app.py::ncu` (bypassing autotune dispatch and profiling invocation #1 with `--launch-count 1`), and verify `ncu --query-metrics` permissions on the Modal target image in S1 before starting S2.",
+      "falsified_by": "`OHLALA_GPU=L4 modal run infra/app.py::ncu` returning valid SM/DRAM hardware counters on Modal with both a cold and warm autotune cache."
+    },
+    {
+      "num": "5",
+      "severity": "MINOR",
+      "persona": "Tech Lead",
+      "section": "`## 5. Implementation plan` (S1.2) & `## 4. Data contracts` (`quality`)",
+      "finding": "S1.2 imports `LigerRMSNormFunction` and \u00a74 references `torch.nn.functional`, but neither `liger-kernel` nor `torch >= 2.4` (required for `F.rms_norm`, which also lacks `weight_offset`) is declared in the Modal image or dependency spec, conflicting with \u00a79 Q2's \"dependency-clean\" framing.",
+      "fix": "Pin `torch >= 2.4` and `liger-kernel` in the dev/Modal test image dependencies (separate from `ohlala_kernels` runtime deps) and drop `torch.nn.functional` as a `weight_offset != 0` baseline in \u00a74/\u00a76.",
+      "falsified_by": "The current Modal image build file already pins `liger-kernel` and `torch >= 2.4` and `test_parity.py` executes both imports cleanly."
+    },
+    {
+      "num": "6",
+      "severity": "BLOCKER",
+      "persona": "Design Critic",
+      "section": "`## 1. Problem` & `## 3. Interface` (`Python`)",
+      "finding": "Adding `weight_offset: float = 0.0` as a default on `rmsnorm()` and `TritonRMSNorm.__init__` preserves the exact silent correctness bug from \u00a71: any caller instantiating `TritonRMSNorm` directly on a `zero_centered_gamma: true` model without going through `patch_ohlala_model.py` silently computes `w` instead of `1 + w`.",
+      "fix": "Make `weight_offset` a required keyword-only argument (no default) on `TritonRMSNorm.__init__` and add `TritonRMSNorm.from_arch_config(cfg)`, confining `0.0` defaults to an explicitly named compatibility helper.",
+      "falsified_by": "Static/runtime checks proving every production instantiation of `TritonRMSNorm` is private to or routed through `patch_ohlala_model.py`."
+    },
+    {
+      "num": "7",
+      "severity": "MAJOR",
+      "persona": "Design Critic",
+      "section": "`## 4. Data contracts` (`EvidenceRecord`) & `## 9. Open questions` (Q2)",
+      "finding": "`EvidenceRecord` has only prose descriptions\u2014`metrics` changes keys arbitrarily between RMSNorm (`GB/s`) and flash-attn (`TFLOP/s + latency quantiles`), `controls` is only checked as \"non-empty\" in `G-evidence`, and \u00a74 (\"importer reads them unchanged\") contradicts \u00a79 Q2 (importer and schema ownership undecided until S4).",
+      "fix": "Define a versioned Pydantic/dataclass `EvidenceRecordV1` schema before S1 with a discriminated `metrics` union (`BandwidthMetrics` vs. `ComputeLatencyMetrics`) and typed `controls` booleans/integers (`interpret_clean: bool`, `spill_bytes: int`).",
+      "falsified_by": "`paretoplanner.evidence` already enforces a typed `EvidenceRecord` validator that rejects untyped `metrics` or placeholder `controls` dicts."
+    },
+    {
+      "num": "8",
+      "severity": "MAJOR",
+      "persona": "Design Critic",
+      "section": "`## 4. Data contracts` (`quality`) & `## 6. Acceptance gates` (`G-parity`, `G-quality`)",
+      "finding": "`G-quality` has no pass/fail threshold (\"populated on every record\") and uses unguarded `max_rel_err`, which diverges to `inf`/`nan` whenever any element of `attention_ref` or `rmsnorm_ref` is `0.0`, while `G-parity` (`atol=rtol=1e-2`) masks wrong `eps` or scaling errors on small activations (`\\",
+      "fix": "y\\",
+      "falsified_by": "< 1e-2`)."
+    },
+    {
+      "num": "9",
+      "severity": "MINOR",
+      "persona": "Design Critic",
+      "section": "`## 5. Implementation plan` (S2.5) & `## 2. Non-goals`",
+      "finding": "Exposing forward-only `flash_attn()` via `_FlashAttnFn.forward` (`torch.autograd.Function`) risks runtime `NotImplementedError` on `.backward()` and unnecessary tensor retention via `ctx.save_for_backward` during grad-enabled passes, since backward is out of scope (\u00a72).",
+      "fix": "Expose `flash_attn()` as a forward-only `torch.library.custom_op` (or a plain wrapper that raises an explicit `RuntimeError` if called with `requires_grad=True` under `torch.is_grad_enabled()`), avoiding a half-implemented `autograd.Function`.",
+      "falsified_by": "`_FlashAttnFn` already implements a backward stub raising a clear unsupported error and skips `ctx.save_for_backward` when `not torch.is_grad_enabled()`."
+    },
+    {
+      "num": "10",
+      "severity": "BLOCKER",
+      "persona": "Structural Validator",
+      "section": "`## 3. Interface` (EGM loop) vs. `## 5. Implementation plan` (S1\u2013S4)",
+      "finding": "\u00a75 mandates \"a step starts only when the previous one is green\" and places EGM loop instrumentation in S3 and the L0 importer in S4, yet \u00a71/\u00a73 define the EGM loop as the per-iteration authoring workflow for S1 and S2, and S3.2 (\"Export one `EvidenceRecord` per closed iteration through the importer\") requires the S4 importer to already exist.",
+      "fix": "Extract S3/S4's logging format (`docs/results/egm-loop-spec01.md`), \u00a79 Q2's ownership decision, and the `EvidenceRecord` importer into a prerequisite S0 step that gates S1 and S2.",
+      "falsified_by": "S1 and S2 are executed without EGM loop instrumentation and S3 retroactively fabricates per-iteration records from git history\u2014which would refute \u00a73's claim of per-iteration execution."
+    },
+    {
+      "num": "11",
+      "severity": "MAJOR",
+      "persona": "Structural Validator",
+      "section": "`## 3. Interface` (`DECISIONS.md`), `## 4. Data contracts` (Emission point), `## 5. Implementation plan` (S3.1\u2013S3.2) & `## 6. Acceptance gates` (`G-evidence`)",
+      "finding": "The plan specifies conflicting log files and `EvidenceRecord` cardinalities: \u00a73 logs accepted/rejected deltas to `DECISIONS.md`; S3 logs iterations to `docs/results/egm-loop-spec01.md` and exports 1 `EvidenceRecord` per closed iteration; \u00a74 emits 1 per `(kernel, config-winner, shape)` after `pipeline`+`ncu`; and \u00a76 requires `>=1` per kernel per shape. Additionally, parity-failing rejected deltas are refused by `pipeline` and cannot produce `metrics`/`ncu`.",
+      "fix": "Reserve `DECISIONS.md` for architecture choices, log all proposed/accepted/rejected iterations in `docs/results/egm-loop-spec01.md`, and emit `EvidenceRecord` rows strictly for parity-passing iterations keyed by `(kernel, config-winner, shape)`.",
+      "falsified_by": "`EvidenceRecord` defines a nullable `metrics`/`ncu` schema variant for rejected iterations and `pipeline` emits failed records without benching."
+    },
+    {
+      "num": "12",
+      "severity": "MAJOR",
+      "persona": "Structural Validator",
+      "section": "`## 5. Implementation plan` (S1.3) & `## 6. Acceptance gates` (`G-parity`)",
+      "finding": "S1.3 updates `patch_ohlala_model.py` to read `zero_centered_gamma` from the arch registry and gates on \"full parity suite green on L4,\" but `G-parity` and `test_parity.py` only test standalone `rmsnorm`, leaving broken arch-registry wiring in `patch_ohlala_model.py` unchecked by the gate.",
+      "fix": "Add a model-patching integration test (`test_patcher.py`, executed inside `infra/app.py::parity`) that constructs an Olala block with `zero_centered_gamma=True` and `False`, runs `patch_ohlala_model.py`, and checks fwd/bwd parity.",
+      "falsified_by": "`infra/app.py::parity` already executes an end-to-end `patch_ohlala_model.py` integration test covering `zero_centered_gamma=True`."
+    },
+    {
+      "num": "13",
+      "severity": "MINOR",
+      "persona": "Structural Validator",
+      "section": "`## 5. Implementation plan` (S2.1\u2013S2.5)",
+      "finding": "S2 states each sub-step is independently testable before advancing, yet `flash_attn()` and `_FlashAttnFn.forward` are not wired until S2.5, and `log2e-in-fp32` guidance is deferred to S2.5 despite softmax running in S2.1.",
+      "fix": "Wire a minimal `flash_attn()` launcher and fp32 `log2e` scaling in S2.1 so steps S2.1\u2013S2.4 each validate directly through `flash_attn()` under `test_parity.py`.",
+      "falsified_by": "`test_parity.py` imports and tests the internal Triton kernel launcher directly for S2.1\u2013S2.4 before S2.5 wraps it."
+    },
+    {
+      "num": "14",
+      "severity": "MINOR",
+      "persona": "Structural Validator",
+      "section": "`## 9. Open questions` (Q1) vs. `## 2. Non-goals` & `## 5. Implementation plan` (S3)",
+      "finding": "\u00a79 Q1 defers checking Modal ROCm availability to S3 (\"Checked at S3, not before\") even though ROCm belongs to Wave 2, is unrelated to S3's EGM instrumentation, and has no acceptance gate in Spec 01.",
+      "fix": "Remove Q1 from Spec 01's S3 critical path and track it as a Wave 2 pre-flight item.",
+      "falsified_by": "Spec 01's `SKILL.md` (S4) or `EvidenceRecord` schema depends on a live ROCm Modal branch verified during S3."
+    },
+    {
+      "num": "15",
+      "severity": "BLOCKER",
+      "persona": "Numerics Reviewer",
+      "section": "`## 6. Acceptance gates` (`G-bench`) & `## 4. Data contracts` (`metrics`)",
+      "finding": "`G-bench` requires `RMSNorm >= measured-HBM-roofline report`, which omits a percentage threshold (literally demanding `>= 100%` of measured roofline, physically impossible), mislabels DRAM as `HBM` while \u00a73/\u00a75 run on `L4` (GDDR6, ~300 GB/s), and omits the byte-accounting formula (fwd ~`4ND` vs. bwd ~`6ND` bytes).",
+      "fix": "Define exact byte formulas (`bytes_fwd = 2*numel(x)*sizeof + numel(w)*sizeof + numel(rstd)*4`), rename `HBM-roofline` to `DRAM-roofline` (`get_dram_gbps()`), and set an explicit numeric threshold (e.g., `>= 75%` of `get_dram_gbps()` on `A100-40GB` for large `N, D`).",
+      "falsified_by": "An existing `bench` implementation in the repo already defines the byte-count formula and numeric `%` threshold against `get_dram_gbps()`."
+    },
+    {
+      "num": "16",
+      "severity": "MAJOR",
+      "persona": "Numerics Reviewer",
+      "section": "`## 5. Implementation plan` (S2.4)",
+      "finding": "S2.4 claims GQA (`q_head // GROUP_SIZE` KV indexing) achieves \"no re-load of shared tiles.\" Under a `(cdiv(L_q, BLOCK_M), B * H_q)` grid, each Q-head runs in a separate CTA and issues independent global loads for `K`/`V`; once KV working sets exceed L2 (e.g., `B=8, H_kv=8, L=8192, D=128` = 256 MB > 40 MB A100 L2), tiles reload from DRAM `GROUP_SIZE` times.",
+      "fix": "Either change the grid in S2.4 to `(cdiv(L_q, BLOCK_M), B * H_kv)` and loop/pack `GROUP_SIZE` Q-heads within each CTA, or strike \"no re-load of shared tiles\" and state L2-cache-only sharing.",
+      "falsified_by": "The `kernels/flash_attn.py` stub already launches a grid over `B * H_kv` (not `B * H_q`) with an intra-CTA loop over `GROUP_SIZE` Q-heads."
+    },
+    {
+      "num": "17",
+      "severity": "MAJOR",
+      "persona": "Numerics Reviewer",
+      "section": "`## 5. Implementation plan` (S1.1)",
+      "finding": "S1.1 folds `w_eff = w + offset` into the existing load without mandating fp32 promotion prior to addition. In `bf16` (7-bit mantissa, ULP = `7.8125e-3` at `1.0`), `zero_centered_gamma` weights with `\\",
+      "fix": "w\\",
+      "falsified_by": "< 3.91e-3` are rounded completely to `1.0` if added in `bf16`, corrupting both forward outputs and backward `dx`."
+    },
+    {
+      "num": "18",
+      "severity": "MINOR",
+      "persona": "Numerics Reviewer",
+      "section": "`## 4. Data contracts` (`metrics`) & `## 5. Implementation plan` (S2.2\u2013S2.3)",
+      "finding": "S2.3 measures causal tile-skipping speedup and \u00a74 reports `TFLOP/s`, but the plan does not specify whether causal `TFLOP/s` divides by dense FLOPs (`4 * B * H_q * L^2 * D`) or useful causal FLOPs (`2 * B * H_q * L^2 * D`), creating a 2x ambiguity between S2.2 (no skip) and S2.3 (skip).",
+      "fix": "Define flash-attn `TFLOP/s` explicitly in \u00a74 as `(2.0 if causal else 4.0) * B * H_q * L_q * L_k * D / latency_s / 1e12` and gate S2.3 speedup against S2.2 using p50 wall-clock latency in ms.",
+      "falsified_by": "`infra/app.py::bench` already documents and applies the `0.5` causal FLOP factor when reporting TFLOP/s."
+    }
+  ]
+}

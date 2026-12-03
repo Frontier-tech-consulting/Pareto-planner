@@ -1,0 +1,97 @@
+{
+  "plan": "/Users/renu_malik/.commandcode/plans/paretoplanner-v1-isa-simulation.md",
+  "requested_model": "gemini-4-neon",
+  "used_model": "gemini-2.5-pro",
+  "findings": [
+    {
+      "num": "1",
+      "severity": "BLOCKER",
+      "persona": "Structural Validator",
+      "section": "6.4, 6.5, 8",
+      "finding": "There is a dependency cycle. The simulator (built in P4/P5) requires calibrated `backend.efficiency` values to be accurate. These values are derived from measured evidence. The primary new measured evidence (Spec 01) is not generated until P6/P7. This forces the simulator to rely on uncalibrated defaults for most of its development and initial use.",
+      "fix": "Re-order the plan. Implement Spec 01 (Item C) and the calibration mechanism *before* or *alongside* the main simulation engine. The simulator should be developed against real efficiency numbers from the start.",
+      "falsified_by": "A demonstration that the default `efficiency` values are already accurate enough (<5% error) to make all planning decisions correctly without calibration."
+    },
+    {
+      "num": "2",
+      "severity": "MAJOR",
+      "persona": "Tech Lead",
+      "section": "1. Scope lock",
+      "finding": "The scope is too large for a \"v1 slice\" to be executed by a single engineer. It combines a data-modeling layer, a complex physics simulator, a kernel-optimization task, a plotting/rendering engine, and a CLI application. This is several quarters of work.",
+      "fix": "De-scope v1 to be only the `targets/`, `environments/`, and `evidence/` schema (Items A & B), plus the Spec 01 kernel work (Item C). Defer the full `simulate` engine and `planner` features to v2, delivering a robust data collection and schema foundation first.",
+      "falsified_by": "A portfolio of prior work showing one engineer delivering projects of this scale and complexity in a single v1 cycle (e.g., under 3 months)."
+    },
+    {
+      "num": "3",
+      "severity": "MAJOR",
+      "persona": "Numerics Reviewer",
+      "section": "6.2 `simulate/roofline.py`",
+      "finding": "The formula for `kv_bytes_tok` calculates the total KV cache size, not the bytes moved per decode step. This makes the memory-bound roofline calculation incorrect, as it assumes the entire cache is read for every new token.",
+      "fix": "Change the formula to reflect bytes moved per token. A correct formulation is `kv_bytes_per_token = 2 * layers * kv_heads * head_dim * kv_bits / 8`. Then, `decode_bytes` should be `weights_bytes + (batch_size * kv_bytes_per_token)`.",
+      "falsified_by": "A citation from a reputable performance modeling paper showing that for a roofline model, approximating per-token memory access with the total cache size is a standard and accurate technique."
+    },
+    {
+      "num": "4",
+      "severity": "MAJOR",
+      "persona": "Structural Validator",
+      "section": "6.3 `simulate/partition.py`",
+      "finding": "The plan states `partition.py` assigns \"stage ops\" to devices, but no preceding step in the architecture diagram or text describes how a `WorkloadSpec` is decomposed into these \"ops\". The input for the partitioner is undefined.",
+      "fix": "Add a new module or step, `planner/decompose.py`, that takes a `WorkloadSpec` and produces a DAG of primitive ops (e.g., GEMM, AllReduce, RMSNorm) with their properties (FLOPs, memory access). This output then becomes the input to `partition.py`.",
+      "falsified_by": "The `WorkloadSpec` Pydantic model already contains a list of `Stage` objects, and each `Stage` is a primitive op that `partition.py` can directly use."
+    },
+    {
+      "num": "5",
+      "severity": "MAJOR",
+      "persona": "Tech Lead",
+      "section": "6.4 Calibration \u2014 the honest way to get efficiencies",
+      "finding": "The calibration mechanism can poison the entire simulation engine. Fitting efficiency parameters from \"fewer than 3 measured points\" is statistically unsound and will amplify any noise or error from those few runs into all subsequent modelled results.",
+      "fix": "Increase the minimum number of data points required for calibration to a more statistically stable number (e.g., 10). The `calibrate.py` script must also report the goodness-of-fit (R-squared) and refuse to update if the fit is poor.",
+      "falsified_by": "A study showing that for this specific roofline model, the efficiency parameter converges accurately with only 3 data points."
+    },
+    {
+      "num": "6",
+      "severity": "MINOR",
+      "persona": "Design Critic",
+      "section": "5.1 `targets/isa.py`",
+      "finding": "The `ISATarget.key` is a string like \"nvidia/blackwell-b200\" with an implicit `vendor/family-model` structure. The design relies on convention and lacks a mechanism to enforce this structure, risking inconsistent keys and lookup failures.",
+      "fix": "Decompose the `key` field into explicit `vendor: str`, `family: str`, `model: str` fields. The `key` can then be a derived property for display purposes, ensuring structural consistency.",
+      "falsified_by": "The `presets.py` module is the *only* place `ISATarget` objects are ever constructed, and it is linted to enforce the key format, making a structural change redundant."
+    },
+    {
+      "num": "7",
+      "severity": "MINOR",
+      "persona": "Numerics Reviewer",
+      "section": "6.2 `simulate/roofline.py`",
+      "finding": "The description of batching's effect (\"amortises `weights_bytes`\") is not reflected in the `decode_bytes` formula. The formula as written implies `weights_bytes` are read once per token, not once per batch step.",
+      "fix": "The `decode_bytes` formula should be `(weights_bytes + batch_size * kv_bytes_per_token)`. The per-token time is then `step_time_s / batch_size`. The current `tok_s_per_device` formula is also ambiguous.",
+      "falsified_by": "The text \"Batching amortises `weights_bytes`\" is a simplification. The actual implementation will divide `weights_bytes` by `batch_size` within the `decode_time_s` calculation, even if the formula shown is simplified."
+    },
+    {
+      "num": "8",
+      "severity": "MINOR",
+      "persona": "Design Critic",
+      "section": "7.1 `evidence/__init__.py`",
+      "finding": "The schema migration logic that infers `provenance=\"modelled\"` from the presence of `\"mock\"` in `software.versions` is a brittle heuristic that could misclassify historical data.",
+      "fix": "Change the migration logic to be safer. Default all legacy records to `provenance=\"measured\"` but add a new field `migration_flags: list[str]` containing `\"inferred_provenance\"`. Log a warning for each migrated record, requiring a manual review pass.",
+      "falsified_by": "An audit of all existing `evidence.jsonl` files shows a perfect correlation: the string `\"mock\"` appears if and only if the run was not a real measurement."
+    },
+    {
+      "num": "9",
+      "severity": "MINOR",
+      "persona": "Tech Lead",
+      "section": "4. Phase 0 \u2014 Gemini review gate",
+      "finding": "The Gemini review step introduces a dependency on a specific, non-free, third-party API (`gemini-4-neon`) and a complex auth chain (gcloud ADC). This adds fragility and potential cost to a process that should be a self-contained part of the project's quality control.",
+      "fix": "Replace the `gemini_review.py` tool with a structured self-review checklist (`REVIEW_CHECKLIST.md`) that the engineer must complete. The checklist should contain the same persona-based questions. This removes the external dependency entirely.",
+      "falsified_by": "The cost of the API call is negligible (<$0.10), and the `google-auth` library is already a standard, reliable dependency for the team."
+    },
+    {
+      "num": "10",
+      "severity": "NIT",
+      "persona": "Numerics Reviewer",
+      "section": "5.2 `targets/presets.py`",
+      "finding": "The plan cites \"61.4K agents/MW\" from a deck as a source for the `nvidia/blackwell-gb300-nvl72` preset but provides no formula for converting this system-level metric into the required `ISATarget` fields (`peak_flops`, `power_w`). This makes the data entry un-reproducible.",
+      "fix": "Add a `notes` field to the preset entry explaining exactly how \"61.4K agents/MW\" was translated into the specific values, or mark the values as `ARCH_READY` and cite the lack of a direct translation formula.",
+      "falsified_by": "The governing `paretoPlanner-quickscale-v4.pptx` deck contains the explicit formula on slide 37."
+    }
+  ]
+}

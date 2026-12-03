@@ -1,0 +1,41 @@
+# Edge environment: LiteRT-LM on Apple silicon, measured locally.
+#
+# backend is explicit because LiteRT-LM's default is platform-dependent and
+# NPU raises on non-Windows hosts. Probe before trusting:
+#   python -c "from paretoplanner.edge import probe_host; print(probe_host().probes)"
+name: edge-mac-lite
+description: >-
+  Two Apple Silicon laptops running LiteRT-LM through the Metal/GPU backend.
+  This is the tier that needs no cluster and no cloud spend, so it is where the
+  first honest edge numbers come from.
+kind: edge
+devices:
+  - target: apple/m3-max
+    count: 1
+    runtime: litert-lm
+    backend: gpu          # verified available on darwin; NPU is not
+    is_exact_target: true
+    numerics:
+      weight_dtype: fp16
+      activation_dtype: fp16
+      accumulator_dtype: fp32
+      kv_cache_dtype: fp16
+      quant_method: none
+  - target: apple/m4-pro
+    count: 1
+    runtime: litert-lm
+    backend: gpu
+    is_exact_target: true
+    numerics:
+      weight_dtype: fp16
+      activation_dtype: fp16
+      accumulator_dtype: fp32
+      kv_cache_dtype: fp16
+      quant_method: none
+cost:
+  model: sovereign_capex
+  capex_usd: 6000
+  amortization_months: 36
+  power_kw: 0.14
+  pue: 1.0
+  utilization_pct: 25

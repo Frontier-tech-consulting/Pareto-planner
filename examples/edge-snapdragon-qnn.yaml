@@ -1,0 +1,44 @@
+# Edge environment: Qualcomm Snapdragon through AI Hub Workbench.
+#
+# Device kind matters. A "(Proxy)" device is a stand-in for hardware Qualcomm
+# does not host, so its numbers are NOT a measurement of that device — the
+# runtime_stack model marks such a record non-target so the planner can exclude
+# it. A "(Family)" device is not exact either: it may be a different OEM SKU with
+# different cooling, RAM and OS build, so is_exact_target stays false.
+#
+# `numerics` is structural rather than a "w4a16" string, because the same label
+# means different functions on an NPU and a GPU: on the Hexagon HTP A16 is int16
+# affine activations, on Adreno it is fp16. A latency ratio between those two
+# compares a degraded model against an accurate one.
+name: edge-snapdragon-qnn
+description: >-
+  Qualcomm Snapdragon mobile targets profiled through QAIRT/QNN on the Hexagon
+  HTP. QNN (not a LiteRT delegate) is the runtime of record for these chips, so
+  the numbers are not comparable with a LiteRT GPU-delegate run on the same part.
+kind: edge
+devices:
+  - target: qualcomm/snapdragon-8gen2-adreno-740
+    count: 1
+    runtime: qai-hub
+    device_kind: family
+    is_exact_target: false
+    numerics:
+      weight_dtype: w8
+      weight_granularity: per_channel
+      weight_symmetric: true
+      activation_dtype: int8
+      accumulator_dtype: int32
+      kv_cache_dtype: int8
+      quant_method: vendor
+  - target: qualcomm/snapdragon-8gen3-adreno-750
+    count: 1
+    runtime: qai-hub
+    device_kind: proxy      # labelled: not the real device
+    numerics:
+      weight_dtype: w8
+      weight_granularity: per_channel
+      activation_dtype: int16
+      accumulator_dtype: int32
+      quant_method: vendor
+cost:
+  model: cloud_opex

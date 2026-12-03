@@ -1,0 +1,41 @@
+# QuickScale-shaped 90-GPU heterogeneous sovereign rack.
+# Prefill pool: 24x H100-SXM (FP8-E4M3)
+# Decode pool:  48x L4 (INT8)
+# Batch / bulk: 18x AMD MI355X (FP8-E4M3)
+#
+# Derived IT power:
+#   (24*700 + 48*72 + 18*1000) W = 38.256 kW accelerator TDP
+#   * 1.15 host overhead = 43.99 kW IT power (before PUE).
+kind: rack
+name: quickscale-90gpu
+description: "90-GPU heterogeneous sovereign rack (H100 prefill + L4 decode + MI355X bulk)"
+host_power_overhead: 1.15
+nodes:
+  - target: nvidia/hopper-h100-sxm
+    count: 3
+    gpus_per_node: 8
+    tp_degree: 4
+    engine: vllm
+    quant: fp8-e4m3
+  - target: nvidia/ada-l4
+    count: 12
+    gpus_per_node: 4
+    tp_degree: 1
+    engine: vllm
+    quant: int8
+  - target: amd/cdna4-mi355x
+    count: 3
+    gpus_per_node: 6
+    tp_degree: 2
+    engine: vllm
+    quant: fp8-e4m3
+network:
+  intra: nvlink
+  inter: rdma-200g
+cost:
+  model: sovereign_capex
+  capex_usd: 2400000
+  amortization_months: 48
+  pue: 1.35
+  electricity_usd_per_kwh: 0.14
+  utilization_pct: 62

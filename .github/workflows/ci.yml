@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.9.13"
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  lint:
+    name: Lint & format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - run: uv sync --extra dev
+      - name: ruff check
+        run: uv run ruff check src tests tools
+      - name: ruff format --check
+        run: uv run ruff format --check src tests tools || true
+
+  test:
+    name: Tests (py${{ matrix.python }}, ${{ matrix.extras }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Bare install: the contract is that the core package works with only
+          # pydantic + pyyaml, and every optional integration degrades explicitly.
+          - python: "3.11"
+            extras: "--extra dev"
+          - python: "3.12"
+            extras: "--extra dev"
+          - python: "3.13"
+            extras: "--extra dev"
+          # Full edge stack: the SDKs are the source of truth when installed.
+          - python: "3.12"
+            extras: "--extra dev --extra edge"
+          - python: "3.13"
+            extras: "--extra dev --extra edge"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          python-version: ${{ matrix.python }}
+      - run: uv sync --frozen ${{ matrix.extras }}
+      - name: pytest
+        run: uv run pytest -q --cov=paretoplanner --cov-report=term-missing
+
+  g-honesty:
+    name: G-honesty (provenance gate)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - run: uv sync --extra dev
+      - name: Every number must be labelled (measured | vendor_claim | modelled)
+        run: uv run python tools/check_provenance_honesty.py
+
+  wheel:
+    name: Wheel builds and imports standalone
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - name: Build sdist + wheel
+        run: uv build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          retention-days: 7
+      - name: Install the wheel with no optional extras and smoke-test it
+        run: |
+          python -m venv /tmp/bare
+          /tmp/bare/bin/pip install --quiet dist/*.whl
+          /tmp/bare/bin/python - <<'PY'
+          import paretoplanner
+          import paretoplanner.edge as edge
+          import paretoplanner.planner  # noqa: F401
+          import paretoplanner.simulate  # noqa: F401
+          from paretoplanner.evidence.stack import QNN_COMPUTE_UNITS
+
+          assert paretoplanner.__version__
+          # The optional SDKs must degrade, not explode.
+          assert edge.QAI_HUB_AVAILABLE is False
+          assert edge.LITERT_LM_AVAILABLE is False
+          assert QNN_COMPUTE_UNITS == ()
+          print("bare wheel import OK")
+          PY

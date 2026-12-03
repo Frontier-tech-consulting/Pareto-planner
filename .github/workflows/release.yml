@@ -1,0 +1,62 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & publish ${{ github.ref_name }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.9.13"
+          enable-cache: true
+
+      - name: Verify the tag matches the package version
+        run: |
+          version="$(uv run python -c 'import paretoplanner; print(paretoplanner.__version__)')"
+          tag="${GITHUB_REF_NAME#v}"
+          test "$version" = "$tag" || {
+            echo "package version $version != tag $tag" >&2
+            exit 1
+          }
+
+      - name: Gate on tests before publishing
+        run: |
+          uv sync --extra dev
+          uv run pytest -q
+          uv run ruff check src tests tools
+          uv run python tools/check_provenance_honesty.py
+
+      - name: Build sdist + wheel
+        run: uv build
+
+      - name: Publish GitHub Release with artifacts
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ParetoPlanner ${{ github.ref_name }}
+          generate_release_notes: true
+          files: dist/*
+          body: |
+            ## Install
+
+            ```bash
+            pip install "paretoplanner @ https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/paretoplanner-${{
+              github.ref_name
+            }}-py3-none-any.whl"
+            ```
+
+            ## What this release guarantees
+
+            Every number shipped in these artifacts is `measured`, cited as a
+            `vendor_claim`, or explicitly labelled `modelled`. See `docs/` for the
+            provenance table and the verified silicon benchmarks.

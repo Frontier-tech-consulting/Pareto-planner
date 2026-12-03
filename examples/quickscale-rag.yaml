@@ -1,0 +1,28 @@
+# QuickScale-style RAG workload: prefix-heavy (shared system prompt + retrieved docs),
+# latency-bound, sovereign-capex budget framing.
+name: quickscale-rag
+profile: single
+description: >-
+  Reference workload for the QuickScale pilot demo: a RAG serving stage with a
+  high shared-prefix ratio (system prompt + corpus context), 32-way concurrency,
+  and a hard TTFT p95 SLO.
+stages:
+  - name: serve
+    kind: serving
+    engine: vllm
+    model: Qwen/Qwen2.5-7B
+    config:
+      max_num_seqs: 64
+      gpu_memory_utilization: 0.92
+      enable_prefix_caching: true
+traffic:
+  input_tokens_min: 256
+  input_tokens_max: 4096
+  output_tokens: 512
+  concurrency: 32
+  requests: 500
+  unique_prefix_ratio: 0.2
+constraints:
+  ttft_p95_ms_max: 900
+  quality_score_min: 0.7
+  budget_usd_per_1m_tokens_max: 1.5
