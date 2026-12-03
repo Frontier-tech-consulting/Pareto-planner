@@ -179,7 +179,14 @@ def import_l0_jsonl(
 
 
 def validate_l0_evidence_gate(records: list[EvidenceRecord]) -> GateResult:
-    """Evaluate Spec 01 §6 ``G-evidence`` over a set of ingested L0 records."""
+    """Evaluate Spec 01 §6 ``G-evidence`` over a set of ingested L0 records.
+
+    The spill rule is deliberately the blanket ``ir_spill_count == 0`` for v0.1.
+    Spec 01's review (finding #17) replaces it with a per-``head_dim`` budget for
+    flash-attention; that budget needs measured per-shape data before it can be a
+    threshold, so shipping a fabricated number here would be worse than shipping
+    the strict rule. Tightening later is a deliberate change with its own test.
+    """
     if not records:
         return GateResult("G-evidence", False, "no L0 evidence records present")
 
@@ -200,6 +207,14 @@ def validate_l0_evidence_gate(records: list[EvidenceRecord]) -> GateResult:
             errors.append(f"record[{idx}]: discriminated metrics.l0 missing")
         if rec.l0_controls is None:
             errors.append(f"record[{idx}]: typed l0_controls missing")
+        elif rec.l0_controls.ir_spill_count != 0:
+            # A kernel that spills registers did not meet its IR audit, whatever its
+            # timing says. Presence-only validation let a 7-spill row through before
+            # this check existed; a test pins it now.
+            errors.append(
+                f"record[{idx}]: ir_spill_count={rec.l0_controls.ir_spill_count} "
+                "(G-evidence requires 0 register spills)"
+            )
         key = (
             str(rec.config.get("kernel", "")),
             str(rec.config.get("config_winner", "")),

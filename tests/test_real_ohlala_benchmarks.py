@@ -31,10 +31,11 @@ from paretoplanner.gates import NumericParityGate
 from paretoplanner.planner import amdahl_ceiling, compute_frontier, excluded_records
 from paretoplanner.planner.ohlala_import import import_ohlala_results
 
-# Self-contained: the measured ohlala artifacts are vendored under
-# ``tests/fixtures/ohlala`` so this repo never reaches outside its own tree.
+# Self-contained: the measured ohlala artifacts live in the kernel example
+# (``examples/ohlala-kernel-example/results``) so this repo never reaches outside
+# its own tree, and the example is the single place those numbers are cited from.
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-OHLALA_RESULTS = Path(__file__).resolve().parent / "fixtures" / "ohlala"
+OHLALA_RESULTS = PROJECT_ROOT / "examples" / "ohlala-kernel-example" / "results"
 # Optional: the full ohlala-v1-model source tree, only used by the reference-code
 # tests. Absent in a standalone checkout, where those tests skip.
 OHLALA_SRC = PROJECT_ROOT.parent / "kernel-engineering" / "ohlala-v1-model" / "src"

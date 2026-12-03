@@ -49,7 +49,7 @@ README quotes; nothing here is estimated.
 
 | Layer | Hardware / runtime | Result | Probe |
 |---|---|---|---|
-| **L0 · kernel** | NVIDIA A100-40GB · Triton Mamba-3 scan | `2.92×` isolated scan speedup, `1.06×` Amdahl ceiling | `examples/ohlala-kernel-example/` |
+| **L0 · kernel** | NVIDIA A100-40GB · Triton Mamba-3 scan | `2.92×` isolated scan speedup, `~1.28×` whole-model, `1.06×` Amdahl ceiling | `examples/ohlala-kernel-example/` |
 | **L2 · serving** | NVIDIA L4 `sm_89` · Modal · `torch.compile(reduce-overhead)` | `1.803 ms` → `0.289 ms` (**`6.23×`**), `max_abs_err = 0.0039` | `tools/probe_l4_fused_modal.py` |
 | **L4 · edge NPU** | Samsung Galaxy S24 · Snapdragon 8 Gen 3 · QNN DLC | `0.211 ms`/step, **75/75 ops on NPU (0 % CPU fallback)**, `200.7 MB` peak RAM | `tools/` QAI Hub runner (job `jgdyw1dkg`) |
 | **Edge → cloud** | 70 % S24 NPU + 30 % fused L4 @ 35 ms WAN | `10.73 ms` blended, **70 % cloud cost reduction** | `paretoplanner.edge.edge_to_cloud_strategy` |
@@ -182,7 +182,7 @@ The physics the simulator enforces, each with a test:
 
 | Slice | Scope | State |
 |---|---|---|
-| **S1** | Standalone repo staging, optional-SDK decoupling, self-contained fixtures | 🟡 in progress |
+| **S1** | Standalone repo staging, optional-SDK decoupling, self-contained fixtures, kernel example | 🟢 done |
 | **S2** | ZML-style middle-layer IR, `runtime/` KV tiering math, hybrid edge→cloud→data environments | ⬜ planned |
 | **S3** | Drop-in `pipeline/` facade, `dlt` data-pipeline adapter, `SglangServingAdapter` | ⬜ planned |
 | **S4** | Provenance-partitioned dossier, SVG/PNG plots, K8s/KEDA + Terraform renderers | ⬜ planned |

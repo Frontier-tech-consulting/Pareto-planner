@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Emit and validate L0 kernel evidence from the ohlala-v1-model kernel work.
+
+This is the only integration surface between a Triton kernel repository and
+ParetoPlanner. There are two directions, and they are deliberately separate:
+
+    kernel repo  --(make evidence)-->  l0_evidence.jsonl  --(this script)-->  EvidenceStore
+
+The kernel side writes plain JSONL and never imports ``paretoplanner``. This side
+owns validation and ingestion, so the kernels stay dependency-clean and the
+schema stays in one place (``paretoplanner.evidence.l0_import``).
+
+What this script will not do
+---------------------------
+It will not invent a row. If ``l0_evidence.jsonl`` is absent it tells you which
+command produces it and exits non-zero. A kernel benchmark that was never run is
+not evidence, and a placeholder with ``provenance="measured"`` would be worse
+than no record at all.
+
+Usage
+-----
+    # import a file produced upstream
+    python examples/ohlala-kernel-example/emit_l0.py --jsonl results/l0_evidence.jsonl
+
+    # or point at a results directory and let it find l0_evidence.jsonl
+    python examples/ohlala-kernel-example/emit_l0.py --results results/
+
+    # write the planner-side store next to it
+    python examples/ohlala-kernel-example/emit_l0.py --jsonl ... --out evidence.jsonl
+
+Exit codes
+----------
+0  rows imported and the G-evidence gate passed
+1  rows imported but the gate failed (the detail names what is missing)
+2  no input file: nothing to import, and no row was fabricated
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+from paretoplanner.evidence import EvidenceStore, import_l0_jsonl, validate_l0_evidence_gate
+
+DEFAULT_FILENAME = "l0_evidence.jsonl"
+
+UPSTREAM_HINT = """\
+No L0 evidence file found.
+
+L0 rows are produced by the kernel repository, not by this example. In
+`ohlala-v1-model`, run:
+
+    make evidence                      # parity -> IR/PTX audit -> ncu -> bench
+    # writes docs/results/l0_evidence.jsonl via infra/app.py::emit_evidence
+
+Then point this script at it:
+
+    python examples/ohlala-kernel-example/emit_l0.py \\
+        --jsonl ../ohlala-v1-model/docs/results/l0_evidence.jsonl
+
+Each line must satisfy `paretoplanner.evidence.l0_import.L0EvidenceRow`:
+scope="kernel_l0", a discriminated metrics kind (rmsnorm | flash_attn), typed
+L0Controls, verdict.gate="pass", and a unique (kernel, config_winner, shape) key.
+"""
+
+
+def _resolve_jsonl(jsonl: Path | None, results: Path | None) -> Path | None:
+    if jsonl is not None:
+        return jsonl if jsonl.is_file() else None
+    if results is not None:
+        candidate = results / DEFAULT_FILENAME
+        return candidate if candidate.is_file() else None
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Import ohlala L0 kernel evidence into a ParetoPlanner store.",
+        epilog="Exit 2 means no input file: no row is ever fabricated.",
+    )
+    parser.add_argument("--jsonl", type=Path, help=f"path to {DEFAULT_FILENAME}")
+    parser.add_argument("--results", type=Path, help=f"results dir containing {DEFAULT_FILENAME}")
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="planner EvidenceStore JSONL to append to (default: none, validate only)",
+    )
+    parser.add_argument(
+        "--skip-failed",
+        action="store_true",
+        help="ingest passing rows and drop failing ones instead of aborting",
+    )
+    args = parser.parse_args(argv)
+
+    path = _resolve_jsonl(args.jsonl, args.results)
+    if path is None:
+        print(UPSTREAM_HINT, file=sys.stderr)
+        return 2
+
+    # A validate-only run still needs a store object, so give it a throwaway one
+    # inside a temporary directory rather than writing anywhere the caller did
+    # not name.
+    with tempfile.TemporaryDirectory() as scratch:
+        store = EvidenceStore(args.out if args.out is not None else Path(scratch) / "evidence.jsonl")
+        records = import_l0_jsonl(path, store, skip_failed=args.skip_failed)
+        persisted = args.out is not None
+
+    gate = validate_l0_evidence_gate(records)
+    summary = {
+        "input": str(path),
+        "imported": len(records),
+        "kernels": sorted({record.config.get("kernel", "?") for record in records}),
+        "gate": gate.name,
+        "gate_passed": gate.passed,
+        "store": str(args.out) if persisted else None,
+    }
+    print(json.dumps(summary, indent=2))
+    if not gate.passed:
+        print(f"G-evidence failed: {gate.detail}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

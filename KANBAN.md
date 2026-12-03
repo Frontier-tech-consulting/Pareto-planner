@@ -3,7 +3,7 @@
 Mirrors the GitHub Kanban (`status:*` labels; move an issue by relabelling).
 Live board: https://github.com/Frontier-tech-consulting/Pareto-planner/issues
 
-## Backlog (16)
+## Backlog (15)
 
 | # | Ticket | Slice | Layer |
 |---|---|---|---|
@@ -24,7 +24,7 @@ Live board: https://github.com/Frontier-tech-consulting/Pareto-planner/issues
 | 17 | [GitHub Pages benchmark showcase](https://github.com/Frontier-tech-consulting/Pareto-planner/issues/17) | S6 | L4 |
 | 18 | [Tag v0.1.0 and verify the release pipeline](https://github.com/Frontier-tech-consulting/Pareto-planner/issues/18) | S6 | — |
 
-## Current (2)
+## Current (1)
 
 | # | Ticket | Slice | Layer |
 |---|---|---|---|
@@ -35,7 +35,9 @@ Live board: https://github.com/Frontier-tech-consulting/Pareto-planner/issues
 
 _empty_
 
-## Completed (0)
+## Completed (1)
 
-_empty_
+| # | Ticket | Slice | Layer |
+|---|---|---|---|
+| 1 | [Extract ohlala kernel example as a standalone consumer](https://github.com/Frontier-tech-consulting/Pareto-planner/issues/1) | S1 | L0 |
 
