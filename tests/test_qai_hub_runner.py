@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from paretoplanner.edge import QAI_HUB_AVAILABLE
 from paretoplanner.edge.metrics import GraphRole
 from paretoplanner.edge.qai_hub_runner import (
     QaiHubProfileConfig,
@@ -82,6 +83,10 @@ def test_audit_from_qai_hub_profile_handles_fused_npu_and_partial_delegation():
     assert mixed_audit.time_fraction_by_unit == {"npu": 0.65, "cpu": 0.35}
 
 
+@pytest.mark.skipif(
+    not QAI_HUB_AVAILABLE,
+    reason="golden contract test constructs a real qai_hub.Device: requires the [edge] extra",
+)
 def test_run_qai_hub_profile_golden_s24_contract_and_store_roundtrip(tmp_path: Path):
     """Golden contract test matching real captured Samsung Galaxy S24 job jgdyw1dkg."""
     golden_payload = {

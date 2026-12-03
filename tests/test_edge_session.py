@@ -15,10 +15,16 @@ import resource
 from pathlib import Path
 from typing import Any
 
-import litert_lm
 import pytest
 
-from paretoplanner.edge import (
+# These tests use the real SDK types (not mocks), so they need the [edge] extra.
+# A bare `pip install paretoplanner` must still collect the suite cleanly, hence
+# importorskip rather than a bare import: absent SDK means skip, not ImportError.
+litert_lm = pytest.importorskip(
+    "litert_lm", reason="requires the [edge] extra (litert-lm-api)"
+)
+
+from paretoplanner.edge import (  # noqa: E402 - after importorskip by design
     EdgeRuntime,
     FailureReason,
     LiteRTSessionConfig,
@@ -27,10 +33,10 @@ from paretoplanner.edge import (
     run_litert_session,
     verify_target_backend,
 )
-from paretoplanner.edge.session import _process_peak_rss_mb
-from paretoplanner.evidence import EvidenceStatus, EvidenceStore
-from paretoplanner.evidence.metrics import MIN_SAMPLES_FOR_P95
-from paretoplanner.evidence.stack import ActivationDtype, NumericsSpec
+from paretoplanner.edge.session import _process_peak_rss_mb  # noqa: E402
+from paretoplanner.evidence import EvidenceStatus, EvidenceStore  # noqa: E402
+from paretoplanner.evidence.metrics import MIN_SAMPLES_FOR_P95  # noqa: E402
+from paretoplanner.evidence.stack import ActivationDtype, NumericsSpec  # noqa: E402
 
 
 class _FakeConversation:

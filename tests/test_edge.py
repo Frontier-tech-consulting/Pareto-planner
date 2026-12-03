@@ -21,6 +21,8 @@ import pytest
 
 from paretoplanner.edge import (
     DOCUMENTED_BACKENDS,
+    LITERT_LM_AVAILABLE,
+    QAI_HUB_AVAILABLE,
     EdgeRuntime,
     ExecutionAudit,
     FailureReason,
@@ -40,7 +42,18 @@ from paretoplanner.edge import (
 )
 from paretoplanner.evidence import Metrics, RuntimeStack
 from paretoplanner.evidence.metrics import MIN_SAMPLES_FOR_P95
-from paretoplanner.evidence.stack import (
+
+# This module asserts behaviour against the SDKs themselves (backend names from
+# ``Backend.get_name()``, compute units from the qai_hub protobuf descriptor,
+# platform gates raised at construction). Those assertions are meaningless when
+# the SDKs are absent, so the suite skips rather than degrading into a weaker
+# test that would pass against our own fallbacks.
+pytestmark = pytest.mark.skipif(
+    not (LITERT_LM_AVAILABLE and QAI_HUB_AVAILABLE),
+    reason="edge SDK contract suite: requires the [edge] extra",
+)
+
+from paretoplanner.evidence.stack import (  # noqa: E402 - after the module skip mark
     ActivationDtype,
     DeviceKind,
     NumericsSpec,
