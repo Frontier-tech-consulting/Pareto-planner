@@ -1,0 +1,45 @@
+name: Spike
+description: Timeboxed investigation that ends in a decision, not a feature
+title: "spike: "
+labels: ["type:spike"]
+body:
+  - type: input
+    id: question
+    attributes:
+      label: The question
+      description: One sentence, answerable with evidence inside the timebox
+      placeholder: "Does QNN HTP report per-op execution time on fused graphs, or does it need op-count fallback?"
+    validations:
+      required: true
+
+  - type: input
+    id: timebox
+    attributes:
+      label: Timebox
+      placeholder: "half a day"
+    validations:
+      required: true
+
+  - type: textarea
+    id: method
+    attributes:
+      label: Method
+      description: What will be probed, and against which authoritative source
+    validations:
+      required: true
+
+  - type: textarea
+    id: decision
+    attributes:
+      label: Decision this unblocks
+      description: Which ticket or design choice is waiting on the answer
+    validations:
+      required: true
+
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Outcome (fill in on close)
+      description: The answer, the evidence, and the `DECISIONS.md` row it produced
+    validations:
+      required: false

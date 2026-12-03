@@ -1,0 +1,52 @@
+name: Defect
+description: Wrong behaviour, a wrong number, or a broken gate
+title: "fix: "
+labels: ["type:bug"]
+body:
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Severity
+      description: BLOCKER corrupts a measurement or an invariant; MAJOR is a real defect with a workaround; MINOR is polish
+      options: ["BLOCKER", "MAJOR", "MINOR"]
+    validations:
+      required: true
+
+  - type: textarea
+    id: observed
+    attributes:
+      label: Observed
+      description: The exact command and its exact output. A number without a command is not a report.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+    validations:
+      required: true
+
+  - type: textarea
+    id: falsifier
+    attributes:
+      label: Falsifier
+      description: The test that would prove the fix works and would have failed before
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: "macOS 15 / Python 3.12 / [edge] installed / L4 via Modal"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: honesty
+    attributes:
+      label: Provenance
+      options:
+        - label: This defect produces a plausible-but-wrong number (provenance, unit, or metric-kind drift)
+        - label: This defect is in an optional-SDK path (bare install degrades instead of failing)

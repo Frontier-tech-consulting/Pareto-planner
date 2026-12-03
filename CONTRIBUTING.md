@@ -62,3 +62,47 @@ chore(ci): pin uv to 0.9.13
 
 A spec or feature closes only when its acceptance gates are green **and** every review finding is
 triaged in that spec's `DECISIONS.md` as `ACCEPT`, `REJECT`, or `DEFER` with a reason.
+
+## Commit message structure
+
+This repo sets `git config commit.template .gitmessage`, so `git commit` opens with the required
+sections. Pi users also get `/commit`, which writes the message from the staged diff and refuses to
+invent evidence.
+
+```
+<type>(<scope>)<!>: <imperative summary, <= 66 chars, no trailing period>
+
+Why
+- the problem in terms of system behaviour, not code shape
+
+What changed
+- <module>: <the specific change, named by symbol>
+
+Evidence
+- the command run and its real output, or "No behaviour change: <why safe>"
+
+Invariants
+- which design rule or gate this preserves
+
+Risks
+- what could regress, and how it would be detected
+
+Refs: <ticket> | <#issue> | <spec path>
+```
+
+A commit that changes runtime behaviour and claims otherwise is rejected in review. If the diff holds
+two unrelated changes, split it — the template is not a place to rationalise a mixed commit.
+
+## Where work lives
+
+`KANBAN.md` mirrors the board. Columns are `status:*` labels — relabel to move a ticket:
+
+| Column | Label | Meaning |
+|---|---|---|
+| Backlog | `status:backlog` | sized, not started |
+| Current | `status:current` | being implemented now |
+| Test | `status:test` | implemented, awaiting the gates in its acceptance list |
+| Completed | `status:completed` | gates green, merged, evidence recorded on the ticket |
+
+Tickets carry subtasks as checklists and acceptance criteria that name a command. A ticket is not
+"done" because the code merged; it is done when its acceptance list is ticked with real output.

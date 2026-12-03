@@ -1,0 +1,80 @@
+name: Ticket
+description: A unit of work with testable acceptance criteria
+title: "[S?] "
+labels: ["type:feature"]
+body:
+  - type: dropdown
+    id: slice
+    attributes:
+      label: Slice
+      description: Which v0.1.0 slice does this belong to?
+      options: ["S1 packaging", "S2 runtime + IR", "S3 pipeline", "S4 planner", "S5 guardrails + docs", "S6 release + pages", "post-v0.1"]
+    validations:
+      required: true
+
+  - type: dropdown
+    id: layer
+    attributes:
+      label: Layer
+      description: The socle layer this touches
+      options: ["L0 kernels", "L1 model runtime", "L2 serving", "L3 cluster + FinOps", "L4 edge", "cross-cutting"]
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What is wrong or missing today, in terms of observable behaviour
+      placeholder: "A modelled record can claim an exact-SKU identity it was never measured on."
+    validations:
+      required: true
+
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Outcome
+      description: What is true after this lands that is not true now
+    validations:
+      required: true
+
+  - type: textarea
+    id: subtasks
+    attributes:
+      label: Subtasks
+      description: One bullet per verifiable step, ordered by dependency
+      value: |
+        - [ ] 
+        - [ ] 
+        - [ ] 
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Each line must be falsifiable by a command or an assertion
+      value: |
+        - [ ] `uv run pytest -q` passes and the new tests fail before the change
+        - [ ] `uv run ruff check src tests tools` is clean
+        - [ ] `uv run python tools/check_provenance_honesty.py` prints pass
+        - [ ] 
+    validations:
+      required: true
+
+  - type: textarea
+    id: out_of_scope
+    attributes:
+      label: Explicitly out of scope
+      description: What a reviewer should not expect here (prevents scope creep)
+    validations:
+      required: true
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence expected
+      description: Which measurement, probe, or dossier artifact proves it
+    validations:
+      required: false

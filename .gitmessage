@@ -1,0 +1,24 @@
+
+# ParetoPlanner commit template — see CONTRIBUTING.md § "Commit and release conventions"
+#
+# <type>(<scope>)<!>: <imperative summary, <= 66 chars, no trailing period>
+#
+# Why
+# - the problem in terms of system behaviour, not code shape
+# - what breaks, costs money, or lies today if this is not merged
+#
+# What changed
+# - <module>: <the specific change, named by symbol>
+#
+# Evidence
+# - <command run and its real result: "174 passed, 14 skipped", "G-honesty pass">
+# - <or measurement with units: "1.803 ms -> 0.289 ms on L4 (6.23x)">
+# - <or "No behaviour change: <why safe>">
+#
+# Invariants
+# - <which design rule or gate this preserves>
+#
+# Risks
+# - <what could regress, and how it would be detected>
+#
+# Refs: <ticket-id | #issue | spec path>
