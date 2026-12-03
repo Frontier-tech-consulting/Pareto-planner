@@ -1,0 +1,21 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+dossiers/
+results/
+
+# Secrets: .env holds live API keys (ZAI_API_KEY, GEMINI_API_KEY). Only the
+# example file is committed.
+.env
+.env.*
+!.env.example
+
+**/node_modules/
+../quickscale-presentation-preparation/**
+# Build artifacts from local `uv build`
+dist/

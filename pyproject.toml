@@ -1,0 +1,66 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "paretoplanner"
+version = "0.1.0"
+description = "ParetoPlanner: co-design framework for LLM inference. Measured Quality-Cost-Latency Pareto frontiers from kernels to clusters."
+readme = "README.md"
+requires-python = ">=3.11,<3.16"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "pydantic>=2.9,<3",
+    "pyyaml>=6.0,<7",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=9.0",
+    "pytest-cov>=6.0",
+    "ruff>=0.6,<1.0",
+]
+plot = [
+    "matplotlib>=3.9",
+]
+modal = [
+    "modal>=1.6,<2",
+]
+# tools/gemini_review.py: Vertex AI review gate via ADC. Deliberately not
+# google-cloud-aiplatform -- one REST call needs one auth library.
+review = [
+    "google-auth>=2.30",
+    "requests>=2.32",
+]
+# Edge SDKs. Pinned to the versions whose APIs this package was verified against:
+# litert_lm.Backend is a class hierarchy with get_name(), and qai_hub's
+# ComputeUnit comes from its protobuf descriptor. Both were probed, not assumed.
+#   litert-lm-api 0.20.0 — Python >= 3.11 (3.10 wheels stop at 0.21.0)
+#   qai-hub       0.59.0 — Qualcomm AI Hub Workbench client
+edge = [
+    "litert-lm-api>=0.20,<0.21",
+    "qai-hub>=0.59,<0.60",
+]
+# CPU torch runs the real ohlala reference implementations in tests
+# (rmsnorm_ref / attention_ref / mamba3_mimo_reference are pure torch).
+# Install from the CPU index: uv pip install torch --index-url https://download.pytorch.org/whl/cpu
+cpu-torch = ["torch>=2.6"]
+
+[project.scripts]
+paretoplanner = "paretoplanner.planner.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/paretoplanner"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
