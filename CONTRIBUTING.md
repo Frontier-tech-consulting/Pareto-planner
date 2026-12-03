@@ -106,3 +106,18 @@ two unrelated changes, split it — the template is not a place to rationalise a
 
 Tickets carry subtasks as checklists and acceptance criteria that name a command. A ticket is not
 "done" because the code merged; it is done when its acceptance list is ticked with real output.
+
+## The board
+
+`KANBAN.md` mirrors the project board; the `status:*` labels are the **source of truth** and the board
+is a mirror, because a label travels with the issue through a PR, a revert, and a closure while a
+project field does not.
+
+```bash
+gh auth refresh -h github.com -s project,read:project   # once; browser confirmation required
+python tools/sync_project_board.py --dry-run            # show the plan
+python tools/sync_project_board.py                      # add missing items, align columns
+```
+
+The sync is idempotent: it adds only issues that are not on the board and moves only items whose
+label disagrees with their column. Closed issues land in `Completed` regardless of label.
