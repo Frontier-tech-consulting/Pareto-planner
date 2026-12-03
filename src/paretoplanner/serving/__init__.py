@@ -1,0 +1,206 @@
+"""vLLM serving adapter: config generation, sweep grids, benchmark parsing.
+
+The adapter is complete and offline-testable: ``serve_command`` maps a config
+dict to the exact ``vllm serve`` flags; ``parse_bench_json`` turns a
+``vllm bench serve`` output file into planner ``Metrics``; ``sweep_grid``
+generates the Phase-0 parameter grid. What it does not do is run the GPU
+itself — execution goes through an injected runner (a modal app or a local
+subprocess), which is the dependency-inversion the ports contract encodes.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from itertools import product
+from pathlib import Path
+from typing import Any
+
+from ..evidence import Metrics, estimate_opex_cost
+from ..ports import ServingPort  # noqa: F401 - re-exported contract for adapter authors
+
+# vLLM config keys -> serve flags, with value coercion. Keys outside this
+# table are rejected rather than passed through: an unmapped knob silently
+# ignored by serve is exactly the kind of drift the evidence schema exists to
+# prevent.
+_FLAG_MAP: dict[str, tuple[str, type]] = {
+    "model": ("model", str),  # positional, handled specially
+    "max_num_seqs": ("max-num-seqs", int),
+    "max_num_batched_tokens": ("max-num-batched-tokens", int),
+    "max_model_len": ("max-model-len", int),
+    "gpu_memory_utilization": ("gpu-memory-utilization", float),
+    "block_size": ("block-size", int),
+    "enable_prefix_caching": ("enable-prefix-caching", bool),
+    "disable_prefix_caching": ("disable-prefix-caching", bool),
+    "enable_chunked_prefill": ("enable-chunked-prefill", bool),
+    "kv_cache_dtype": ("kv-cache-dtype", str),
+    "dtype": ("dtype", str),
+    "quantization": ("quantization", str),
+    "tensor_parallel_size": ("tensor-parallel-size", int),
+    "pipeline_parallel_size": ("pipeline-parallel-size", int),
+    "enforce_eager": ("enforce-eager", bool),
+    "swap_space": ("swap-space", int),
+    "cpu_offload_gb": ("cpu-offload-gb", float),
+    "speculative_model": ("speculative-model", str),
+    "num_speculative_tokens": ("num-speculative-tokens", int),
+    "served_model_name": ("served-model-name", str),
+    "port": ("port", int),
+    "host": ("host", str),
+}
+
+_BOOL_FLAGS = {
+    "enable_prefix_caching",
+    "disable_prefix_caching",
+    "enable_chunked_prefill",
+    "enforce_eager",
+}
+
+
+class ConfigError(ValueError):
+    """Unknown or mistyped vLLM config key — fail loud, never pass through."""
+
+
+@dataclass(frozen=True)
+class SweepCell:
+    """One point of the sweep grid: a complete vLLM config."""
+
+    config: dict[str, Any]
+
+    @property
+    def id(self) -> str:
+        return "-".join(f"{k}={v}" for k, v in sorted(self.config.items()))
+
+
+class VllmServingAdapter:
+    """ServingPort implementation for vLLM. Engine id: ``vllm``."""
+
+    engine = "vllm"
+
+    def __init__(self, runner: Any | None = None):
+        # runner: optional injected callable(config) -> dict (the execution
+        # plane). Injection keeps the adapter pure and the GPU boundary
+        # explicit; without one the adapter generates and validates configs.
+        self.runner = runner
+
+    # -- ServingPort -------------------------------------------------------
+
+    def launch(self, config: dict[str, Any]) -> list[str]:
+        """The exact ``vllm serve`` argv for a config. Pure: no side effects."""
+        return self.serve_command(config)
+
+    def run(self, workload: Any, config: dict[str, Any] | None = None) -> dict[str, Any]:
+        if self.runner is None:
+            raise RuntimeError(
+                "VllmServingAdapter has no runner injected; construct with "
+                "VllmServingAdapter(runner=<modal plane or subprocess runner>) "
+                "to execute on a device"
+            )
+        return self.runner(config or workload)
+
+    def shutdown(self) -> None:
+        return None
+
+    # -- config -> argv ------------------------------------------------------
+
+    @staticmethod
+    def serve_command(config: dict[str, Any]) -> list[str]:
+        unknown = set(config) - set(_FLAG_MAP)
+        if unknown:
+            raise ConfigError(
+                f"unknown vLLM config keys {sorted(unknown)}; known: {sorted(_FLAG_MAP)}"
+            )
+        argv = ["vllm", "serve"]
+        if "model" in config:
+            argv.append(str(config["model"]))
+        for key, (flag, cast) in _FLAG_MAP.items():
+            if key not in config or key == "model":
+                continue
+            value = config[key]
+            if key in _BOOL_FLAGS:
+                if value is True:
+                    argv.append(f"--{flag}")
+                elif value is not False:
+                    raise ConfigError(f"{key} must be a bool, got {value!r}")
+                continue
+            try:
+                argv.extend([f"--{flag}", str(cast(value))])
+            except (TypeError, ValueError) as exc:
+                raise ConfigError(f"{key}={value!r} is not coercible to {cast.__name__}") from exc
+        return argv
+
+
+def sweep_grid(
+    base_config: dict[str, Any],
+    *,
+    gpu_memory_utilization: list[float] = (0.85, 0.92),
+    max_num_seqs: list[int] = (16, 32, 64),
+    max_num_batched_tokens: list[int] = (2048, 8192),
+    enable_prefix_caching: list[bool] = (True, False),
+) -> list[SweepCell]:
+    """The Phase-0 sweep: base config crossed with the knobs that matter for
+    the Quality-Cost-Latency frontier. Grids stay small on purpose — each cell
+    is a real GPU run with a real price tag."""
+    axes = [
+        [("gpu_memory_utilization", v) for v in gpu_memory_utilization],
+        [("max_num_seqs", v) for v in max_num_seqs],
+        [("max_num_batched_tokens", v) for v in max_num_batched_tokens],
+        [("enable_prefix_caching", v) for v in enable_prefix_caching],
+    ]
+    cells: list[SweepCell] = []
+    for combo in product(*axes):
+        config = dict(base_config)
+        config.update(dict(combo))
+        cells.append(SweepCell(config=config))
+    return cells
+
+
+def parse_bench_json(bench_output: dict[str, Any]) -> Metrics:
+    """``vllm bench serve`` JSON -> planner Metrics.
+
+    Handles both the aggregate-only and per-percentile output shapes; missing
+    fields stay None rather than being invented.
+    """
+
+    def pick(*keys: str) -> float | None:
+        for key in keys:
+            value = bench_output.get(key)
+            if value is not None:
+                return float(value)
+        return None
+
+    return Metrics(
+        ttft_p50_ms=pick("median_ttft_ms", "mean_ttft_ms"),
+        ttft_p95_ms=pick("p95_ttft_ms"),
+        itl_p50_ms=pick("median_itl_ms", "mean_itl_ms"),
+        itl_p95_ms=pick("p95_itl_ms"),
+        tok_s_per_gpu=pick("output_throughput", "request_throughput"),
+    )
+
+
+def metrics_from_bench_file(path: str | Path) -> Metrics:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    return parse_bench_json(data)
+
+
+def cost_from_bench(
+    bench_output: dict[str, Any],
+    usd_per_hour: float,
+    *,
+    price_table_version: str,
+):
+    """Measured throughput -> $/1M tokens via the versioned price table."""
+    tok_s = bench_output.get("output_throughput") or bench_output.get("request_throughput")
+    if not tok_s:
+        raise ValueError("bench output has no throughput field; cannot price honestly")
+    return estimate_opex_cost(usd_per_hour, float(tok_s), price_table_version=price_table_version)
+
+
+__all__ = [
+    "ConfigError",
+    "SweepCell",
+    "VllmServingAdapter",
+    "cost_from_bench",
+    "metrics_from_bench_file",
+    "parse_bench_json",
+    "sweep_grid",
+]

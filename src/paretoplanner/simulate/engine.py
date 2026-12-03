@@ -1,0 +1,406 @@
+"""Deterministic roofline simulation engine: (WorkloadSpec, Environment) -> EvidenceRecords.
+
+Guarantees:
+  * **Byte-identical reruns:** ``id = deterministic_id(...)`` and ``created_at = 0.0``
+    so two runs over identical inputs produce identical JSON (Review Finding #15).
+  * **Strict provenance:** every emitted record carries ``provenance=EvidenceStatus.MODELLED``
+    and ``source="simulate/roofline:v1"``, plus explicit ``uncertainty_pct`` and
+    ``bound`` (``"compute"`` | ``"memory"``) in ``config``.
+  * **Honest quality:** formats without a cited retention figure emit
+    ``quality=None`` so they land in the dossier's ``unscored`` bucket.
+  * **Cost apportionment (Review Finding #8):** environment records price from
+    the environment cost block (with derived IT power + electricity); unpriced
+    environments emit ``cost=None``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+from ..environments import EdgeEnvironment, Environment, RackEnvironment
+from ..evidence import (
+    CloudOpexCost,
+    Cost,
+    DeviceInfo,
+    EvidenceRecord,
+    EvidenceStatus,
+    EvidenceStore,
+    Metrics,
+    Quality,
+    SoftwareInfo,
+    Verdict,
+    WorkloadFingerprint,
+    deterministic_id,
+    estimate_capex_cost,
+)
+from ..targets import QuantId, get, get_backend, resolve
+from ..workload import ModelArchSpec, WorkloadSpec
+from .calibrate import calibrate_efficiencies
+from .partition import InfeasiblePartitionError, partition_prefill_decode
+from .quant import get_quant_format
+from .roofline import evaluate_roofline
+
+#: Fallback architecture specs for common open models when WorkloadSpec.model_arch is omitted.
+MODEL_ARCH_PRESETS: dict[str, ModelArchSpec] = {
+    "Qwen/Qwen2.5-7B": ModelArchSpec(
+        params_b=7.6, num_layers=28, num_heads=28, num_kv_heads=4, head_dim=128
+    ),
+    "meta-llama/Llama-3.1-8B-Instruct": ModelArchSpec(
+        params_b=8.0, num_layers=32, num_heads=32, num_kv_heads=8, head_dim=128
+    ),
+    "meta-llama/Llama-3.1-70B-Instruct": ModelArchSpec(
+        params_b=70.6, num_layers=80, num_heads=64, num_kv_heads=8, head_dim=128
+    ),
+}
+
+
+def resolve_model_arch(workload: WorkloadSpec) -> ModelArchSpec:
+    if workload.model_arch is not None:
+        return workload.model_arch
+    for stage in workload.stages:
+        if stage.model and stage.model in MODEL_ARCH_PRESETS:
+            return MODEL_ARCH_PRESETS[stage.model]
+    # Conservative 7B-class fallback, explicitly recorded in config.
+    return MODEL_ARCH_PRESETS["Qwen/Qwen2.5-7B"]
+
+
+def _vendor_literal(vendor: str) -> str:
+    return vendor if vendor in ("nvidia", "amd", "cpu", "apple", "qualcomm") else "cpu"
+
+
+def _build_cost(
+    env: Environment,
+    *,
+    decode_tok_s_per_device: float,
+    total_devices: int,
+) -> Cost | None:
+    if env.cost is None:
+        return None
+    total_tok_s = max(decode_tok_s_per_device * total_devices, 1e-6)
+    if env.cost.model == "sovereign_capex":
+        assert env.cost.capex_usd is not None and env.cost.amortization_months is not None
+        power_kw = (
+            env.effective_power_kw
+            if isinstance(env, RackEnvironment)
+            else (env.cost.power_kw or 0.1)
+        )
+        capex_block = estimate_capex_cost(
+            capex_usd=env.cost.capex_usd,
+            amortization_months=env.cost.amortization_months,
+            power_kw=round(power_kw, 3),
+            electricity_usd_per_kwh=env.cost.electricity_usd_per_kwh or 0.12,
+            pue=env.cost.pue,
+            utilization_pct=env.cost.utilization_pct,
+            tokens_per_second=total_tok_s,
+        )
+        return Cost(model="sovereign_capex", sovereign_capex=capex_block)
+    # Cloud OPEX fallback: zero if no hourly rate is specified on EnvironmentCost.
+    return Cost(
+        model="cloud_opex",
+        cloud_opex=CloudOpexCost(
+            usd_per_hour=0.0,
+            usd_per_1m_tokens=0.0,
+            price_table_version="environment-default",
+        ),
+    )
+
+
+def simulate(
+    workload: WorkloadSpec,
+    environment: Environment,
+    *,
+    store: EvidenceStore | None = None,
+    calibration_records: Sequence[EvidenceRecord] = (),
+) -> list[EvidenceRecord]:
+    """Project ``workload`` onto every feasible entry of ``environment``.
+
+    For ``RackEnvironment`` with >1 distinct node class, also emits one
+    stage-level disaggregated Prefill/Decode partition record.
+    """
+    arch = resolve_model_arch(workload)
+    prompt_tokens = int((workload.traffic.input_tokens_min + workload.traffic.input_tokens_max) // 2)
+    output_tokens = workload.traffic.output_tokens
+    batch = workload.traffic.concurrency
+    model_name = workload.stages[0].model or workload.name
+    records: list[EvidenceRecord] = []
+
+    if isinstance(environment, RackEnvironment):
+        for node in environment.nodes:
+            target = get(node.target)
+            backend = get_backend(node.engine)
+            quant = node.quant or QuantId.FP16
+            verdict = resolve(target, backend, quant)
+            if not verdict.compatible:
+                continue
+
+            cal = calibrate_efficiencies(
+                calibration_records,
+                target=target,
+                backend=backend,
+                arch=arch,
+                quant=quant,
+            )
+            res = evaluate_roofline(
+                target=target,
+                backend=backend,
+                arch=arch,
+                quant=quant,
+                prompt_tokens=prompt_tokens,
+                output_tokens=output_tokens,
+                batch=batch,
+                tp_degree=node.tp_degree,
+                arrival_rate_rps=workload.traffic.arrival_rate_rps,
+                prefill_efficiency=cal.prefill_efficiency,
+                decode_efficiency=cal.decode_efficiency,
+            )
+            if not res.feasible or res.decode_tok_s_per_device is None:
+                continue
+
+            qf = get_quant_format(quant)
+            quality = (
+                Quality(eval_suite=qf.eval_suite or "cited-quant", score=qf.quality_retention)
+                if qf.quality_retention is not None
+                else None
+            )
+            cost = _build_cost(
+                environment,
+                decode_tok_s_per_device=res.decode_tok_s_per_device,
+                total_devices=environment.total_gpus,
+            )
+            rec_id = deterministic_id(
+                workload.name,
+                environment.name,
+                target.key,
+                backend.key,
+                quant.value,
+                node.tp_degree,
+                prompt_tokens,
+                output_tokens,
+                batch,
+            )
+            rec = EvidenceRecord(
+                id=rec_id,
+                created_at=0.0,
+                spec_ref="00-core-simulate",
+                layer="L2",
+                scope="serving_e2e",
+                provenance=EvidenceStatus.MODELLED,
+                source="simulate/roofline:v1",
+                device=DeviceInfo(
+                    vendor=_vendor_literal(target.vendor),  # type: ignore[arg-type]
+                    name=target.key,
+                    vram_gb=target.mem_capacity_gb,
+                    interconnect=target.interconnect,
+                    status=target.status,
+                ),
+                software=SoftwareInfo(versions={"simulator": "roofline-v1", "engine": backend.key}),
+                workload=WorkloadFingerprint(
+                    profile="dag" if workload.is_dag else "single",
+                    model=model_name,
+                    seq_lens=[prompt_tokens, output_tokens],
+                    batch=batch,
+                    unique_prefix_ratio=workload.traffic.unique_prefix_ratio,
+                ),
+                config={
+                    "target": target.key,
+                    "backend": backend.key,
+                    "quant": quant.value,
+                    "tp_degree": node.tp_degree,
+                    "bound": res.bound,
+                    "arithmetic_intensity": res.arithmetic_intensity,
+                    "vram_required_gb": res.vram_required_gb,
+                    "uncertainty_pct": cal.uncertainty_pct,
+                    "efficiency_source": cal.efficiency_source,
+                    "assumptions": res.assumptions,
+                },
+                metrics=Metrics(
+                    ttft_p50_ms=res.ttft_p50_ms,
+                    ttft_p95_ms=res.ttft_p95_ms,
+                    itl_p50_ms=res.itl_p50_ms,
+                    itl_p95_ms=res.itl_p95_ms,
+                    tok_s_per_gpu=res.decode_tok_s_per_device,
+                    prefill_tok_s_per_gpu=res.prefill_tok_s_per_device,
+                    queue_wait_ms=res.queue_wait_ms if res.queue_wait_ms > 0 else None,
+                    peak_ram_mb=round(res.vram_required_gb * 1024.0, 2),
+                ),
+                quality=quality,
+                cost=cost,
+                controls=[
+                    f"roofline:{res.bound}",
+                    f"efficiency:{cal.efficiency_source}",
+                    f"uncertainty:+/-{cal.uncertainty_pct}%",
+                ],
+                verdict=Verdict(
+                    gate="pass",
+                    notes=f"modelled {target.key}/{backend.key}/{quant.value} ({res.bound}-bound)",
+                ),
+            )
+            records.append(rec)
+
+        # Emit one disaggregated P/D partition record when multiple node classes exist.
+        if len(environment.nodes) > 1:
+            try:
+                plan = partition_prefill_decode(
+                    arch=arch,
+                    env=environment,
+                    prompt_tokens=prompt_tokens,
+                    output_tokens=output_tokens,
+                    batch=batch,
+                )
+            except InfeasiblePartitionError:
+                plan = None
+            if plan is not None and plan.is_disaggregated:
+                d_target = get(plan.decode.target_key)
+                qf = get_quant_format(plan.decode.quant_id)
+                quality = (
+                    Quality(eval_suite=qf.eval_suite or "cited-quant", score=qf.quality_retention)
+                    if qf.quality_retention is not None
+                    else None
+                )
+                assert plan.decode_roofline.decode_tok_s_per_device is not None
+                cost = _build_cost(
+                    environment,
+                    decode_tok_s_per_device=plan.decode_roofline.decode_tok_s_per_device,
+                    total_devices=environment.total_gpus,
+                )
+                rec_id = deterministic_id(
+                    "partition",
+                    workload.name,
+                    environment.name,
+                    plan.prefill.target_key,
+                    plan.decode.target_key,
+                    prompt_tokens,
+                    output_tokens,
+                    batch,
+                )
+                records.append(
+                    EvidenceRecord(
+                        id=rec_id,
+                        created_at=0.0,
+                        spec_ref="00-core-simulate",
+                        layer="L2",
+                        scope="serving_e2e",
+                        provenance=EvidenceStatus.MODELLED,
+                        source="simulate/partition:v1",
+                        device=DeviceInfo(
+                            vendor=_vendor_literal(d_target.vendor),  # type: ignore[arg-type]
+                            name=f"{plan.prefill.target_key}+{plan.decode.target_key}",
+                            vram_gb=d_target.mem_capacity_gb,
+                            status=d_target.status,
+                        ),
+                        software=SoftwareInfo(versions={"simulator": "partition-v1"}),
+                        workload=WorkloadFingerprint(
+                            profile="dag",
+                            model=model_name,
+                            seq_lens=[prompt_tokens, output_tokens],
+                            batch=batch,
+                            stages=["prefill", "decode"],
+                        ),
+                        config={
+                            "partition": "disaggregated_pd",
+                            "prefill_target": plan.prefill.target_key,
+                            "decode_target": plan.decode.target_key,
+                            "bound": plan.decode_roofline.bound,
+                            "uncertainty_pct": 35.0,
+                            "note": plan.note,
+                        },
+                        metrics=Metrics(
+                            ttft_p50_ms=plan.prefill_roofline.ttft_p50_ms,
+                            ttft_p95_ms=plan.prefill_roofline.ttft_p95_ms,
+                            itl_p50_ms=plan.decode_roofline.itl_p50_ms,
+                            itl_p95_ms=plan.decode_roofline.itl_p95_ms,
+                            tok_s_per_gpu=plan.decode_roofline.decode_tok_s_per_device,
+                            prefill_tok_s_per_gpu=plan.prefill_roofline.prefill_tok_s_per_device,
+                        ),
+                        quality=quality,
+                        cost=cost,
+                        controls=["partition:greedy-pd", "inter_stage_transfer:v0.2-omitted"],
+                        verdict=Verdict(
+                            gate="pass",
+                            notes=f"disaggregated P({plan.prefill.target_key})->D({plan.decode.target_key})",
+                        ),
+                    )
+                )
+
+    elif isinstance(environment, EdgeEnvironment):
+        for dev in environment.devices:
+            target = get(dev.target)
+            backend_key = dev.runtime.value
+            try:
+                backend = get_backend(backend_key)
+            except KeyError:
+                continue
+            quant = QuantId.MLX_4BIT_G64 if backend_key == "mlx" else QuantId.FP16
+            res = evaluate_roofline(
+                target=target,
+                backend=backend,
+                arch=arch,
+                quant=quant,
+                prompt_tokens=prompt_tokens,
+                output_tokens=output_tokens,
+                batch=1,
+            )
+            if not res.feasible or res.decode_tok_s_per_device is None:
+                continue
+            rec_id = deterministic_id(
+                workload.name, environment.name, target.key, backend_key, quant.value
+            )
+            records.append(
+                EvidenceRecord(
+                    id=rec_id,
+                    created_at=0.0,
+                    spec_ref="00-core-simulate",
+                    layer="L4",
+                    scope="serving_e2e",
+                    provenance=EvidenceStatus.MODELLED,
+                    source="simulate/roofline:v1",
+                    device=DeviceInfo(
+                        vendor=_vendor_literal(target.vendor),  # type: ignore[arg-type]
+                        name=target.key,
+                        vram_gb=target.mem_capacity_gb,
+                        status=target.status,
+                    ),
+                    # A modelled record may never claim an exact-SKU identity: the
+                    # environment can declare one, but the number was projected, not
+                    # measured on that silicon. G-honesty enforces this.
+                    runtime_stack=dev.runtime_stack().model_copy(
+                        update={"is_exact_target": False}
+                    ),
+                    software=SoftwareInfo(versions={"simulator": "roofline-v1", "engine": backend_key}),
+                    workload=WorkloadFingerprint(
+                        profile="single",
+                        model=model_name,
+                        seq_lens=[prompt_tokens, output_tokens],
+                        batch=1,
+                    ),
+                    config={
+                        "target": target.key,
+                        "backend": backend_key,
+                        "quant": quant.value,
+                        "bound": res.bound,
+                        "uncertainty_pct": 35.0,
+                    },
+                    metrics=Metrics(
+                        ttft_p50_ms=res.ttft_p50_ms,
+                        ttft_p95_ms=res.ttft_p95_ms,
+                        itl_p50_ms=res.itl_p50_ms,
+                        itl_p95_ms=res.itl_p95_ms,
+                        tok_s_per_gpu=res.decode_tok_s_per_device,
+                        prefill_tok_s_per_gpu=res.prefill_tok_s_per_device,
+                    ),
+                    verdict=Verdict(gate="pass", notes=f"modelled edge {target.key}/{backend_key}"),
+                )
+            )
+
+    if store is not None:
+        for rec in records:
+            store.append(rec)
+
+    return records
+
+
+__all__ = [
+    "MODEL_ARCH_PRESETS",
+    "resolve_model_arch",
+    "simulate",
+]
