@@ -19,14 +19,7 @@ from pathlib import Path
 
 from ..evidence import EvidenceStore
 from ..workload import WorkloadSpec
-from .core import (
-    PlannerConstraints,
-    amdahl_ceiling,
-    compute_frontier,
-    config_diff,
-    excluded_records,
-    recommend,
-)
+from .core import PlannerConstraints, amdahl_ceiling, build_plan_dossier
 
 
 def _plan(args: argparse.Namespace) -> int:
@@ -42,39 +35,7 @@ def _plan(args: argparse.Namespace) -> int:
         budget_usd_per_1m_max=args.budget,
     )
 
-    frontier, dominated = compute_frontier(records)
-    excluded = excluded_records(records)
-
-    chosen = recommend(frontier, constraints)
-    baseline = frontier[0] if frontier else None
-    diff = config_diff({r.id: r for r in records}, chosen, baseline) if chosen else {"changed": {}}
-
-    dossier = {
-        "workload": args.workload,
-        "records_considered": len(records),
-        "records_excluded": excluded,
-        "frontier": [
-            {
-                "record_id": p.record_id,
-                "quality": round(p.quality, 4),
-                "cost_usd_per_1m": round(p.cost_usd_per_1m, 4),
-                "latency_p95_ms": round(p.latency_p95_ms, 2),
-                "config": p.config,
-            }
-            for p in frontier
-        ],
-        "dominated_count": len(dominated),
-        "recommendation": {
-            "record_id": chosen.record_id,
-            "quality": round(chosen.quality, 4),
-            "cost_usd_per_1m": round(chosen.cost_usd_per_1m, 4),
-            "latency_p95_ms": round(chosen.latency_p95_ms, 2),
-        }
-        if chosen
-        else None,
-        "config_diff": diff,
-    }
-
+    amdahl_table: dict = {}
     if args.amdahl_json:
         with open(args.amdahl_json, encoding="utf-8") as handle:
             components = json.load(handle)
@@ -83,16 +44,57 @@ def _plan(args: argparse.Namespace) -> int:
             times = next(iter(components.values()))
         else:
             times = components
-        dossier["amdahl_ceiling"] = amdahl_ceiling(
-            times, args.amdahl_component or next(iter(times)), args.amdahl_speedup or 2.0
+        amdahl_table = amdahl_ceiling(
+            times,
+            args.amdahl_component or next(iter(times)),
+            args.amdahl_speedup or 2.0,
+            measured_e2e_speedup=args.amdahl_measured_e2e,
         )
 
+    dossier = build_plan_dossier(
+        records,
+        workload_name=args.workload,
+        constraints=constraints,
+        allow_modelled=args.allow_modelled,
+        amdahl=amdahl_table or None,
+    )
+
+    def _point(p):
+        return {
+            "record_id": p.record_id,
+            "provenance": p.provenance,
+            "bound": p.bound,
+            "quality": round(p.quality, 4),
+            "cost_usd_per_1m": round(p.cost_usd_per_1m, 4),
+            "latency_p95_ms": round(p.latency_p95_ms, 2),
+            "config": p.config,
+        }
+
+    out_dossier = {
+        "workload": args.workload,
+        "records_considered": len(records),
+        "provenance_counts": dossier.provenance_counts,
+        "measured_frontier": [_point(p) for p in dossier.measured_frontier],
+        "modelled_frontier": [_point(p) for p in dossier.modelled_frontier],
+        "unscored_record_ids": dossier.unscored,
+        "dominated_count": len(dossier.dominated),
+        "records_excluded": dossier.excluded,
+        "recommendation": _point(dossier.recommendation) if dossier.recommendation else None,
+        "recommendation_reason": dossier.recommendation_reason,
+        "warnings": dossier.warnings,
+        "config_diff": dossier.config_diff,
+    }
+    if dossier.amdahl_ceiling:
+        out_dossier["amdahl_ceiling"] = dossier.amdahl_ceiling
+
     out = Path(args.out) if args.out else None
-    rendered = json.dumps(dossier, indent=2)
+    rendered = json.dumps(out_dossier, indent=2)
     if out:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(rendered, encoding="utf-8")
         print(f"dossier written: {out}")
+        if dossier.recommendation_reason:
+            print(f"no recommendation: {dossier.recommendation_reason}", file=sys.stderr)
     else:
         print(rendered)
     return 0
@@ -123,6 +125,17 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--amdahl-json", default=None, help="component-time breakdown JSON for the ceiling")
     plan.add_argument("--amdahl-component", default=None)
     plan.add_argument("--amdahl-speedup", type=float, default=None)
+    plan.add_argument(
+        "--amdahl-measured-e2e",
+        type=float,
+        default=None,
+        help="measured end-to-end speedup to check against the Amdahl ceiling",
+    )
+    plan.add_argument(
+        "--allow-modelled",
+        action="store_true",
+        help="recommend from the modelled frontier when no measured point exists",
+    )
     plan.add_argument("--out", default=None, help="write the dossier JSON here instead of stdout")
 
     imp = sub.add_parser("import-ohlala", help="import ohlala-v1-model results as L0 evidence")

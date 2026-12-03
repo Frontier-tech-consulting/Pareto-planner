@@ -240,8 +240,13 @@ def test_sweep_to_frontier_end_to_end(tmp_path):
     frontier, dominated = compute_frontier(records)
     assert 0 < len(frontier) < len(records)  # a real frontier, not everything
     assert len(dominated) > 0
+    assert all(p.provenance == "modelled" for p in frontier)
 
-    chosen = recommend(frontier)
+    # The sweep emits modelled rows, so a recommendation needs the explicit
+    # opt-in. Default-off is the point: a modelled pick must never happen by
+    # accident.
+    assert recommend(frontier) is None
+    chosen = recommend(frontier, allow_modelled=True)
     assert chosen is not None
     # Quality-per-dollar maximization: chosen config must be on the frontier
     assert any(p.record_id == chosen.record_id for p in frontier)
