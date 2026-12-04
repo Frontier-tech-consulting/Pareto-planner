@@ -18,9 +18,9 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
 
-from ..evidence import EvidenceStatus
-from .isa import ISA, ISATarget
-from .presets import get as get_target
+from paretoplanner.evidence import EvidenceStatus
+from paretoplanner.targets.isa import ISA, ISATarget
+from paretoplanner.targets.presets import get as get_target
 
 
 class DType(StrEnum):

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .core import (
+from paretoplanner.planner.core import (
     FrontierPoint,
     PlanDossier,
     PlannerConstraints,

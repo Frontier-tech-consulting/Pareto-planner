@@ -24,11 +24,11 @@ from typing import Annotated, Any, Literal
 import yaml
 from pydantic import BaseModel, Field, model_validator
 
-from ..edge.capabilities import EdgeRuntime
-from ..evidence.stack import DeviceKind, NumericsSpec, RuntimeStack
-from ..targets import ISA, TARGETS, QuantId  # noqa: F401 - re-exported
-from ..targets import get as get_target
-from ..targets.backends import resolve as resolve_backend
+from paretoplanner.edge.capabilities import EdgeRuntime
+from paretoplanner.evidence.stack import DeviceKind, NumericsSpec, RuntimeStack
+from paretoplanner.targets import ISA, TARGETS, QuantId  # noqa: F401 - re-exported
+from paretoplanner.targets import get as get_target
+from paretoplanner.targets.backends import resolve as resolve_backend
 
 
 class EdgeDevice(BaseModel):

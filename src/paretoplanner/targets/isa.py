@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
 
-from ..evidence import EvidenceStatus
+from paretoplanner.evidence import EvidenceStatus
 
 
 class ISA(StrEnum):

@@ -13,10 +13,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..environments import RackEnvironment
-from ..targets import QuantId, get, get_backend, resolve
-from ..workload import ModelArchSpec
-from .roofline import RooflineResult, evaluate_roofline
+from paretoplanner.environments import RackEnvironment
+from paretoplanner.simulate.roofline import RooflineResult, evaluate_roofline
+from paretoplanner.targets import QuantId, get, get_backend, resolve
+from paretoplanner.workload import ModelArchSpec
 
 
 class InfeasiblePartitionError(ValueError):

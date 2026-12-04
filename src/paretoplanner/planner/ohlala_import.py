@@ -19,7 +19,7 @@ import csv
 import re
 from pathlib import Path
 
-from ..evidence import (
+from paretoplanner.evidence import (
     DeviceInfo,
     EvidenceRecord,
     EvidenceStore,

@@ -35,7 +35,9 @@ try:
 except ImportError:  # pragma: no cover - exercised by the no-extras CI job
     qai_hub = None  # type: ignore[assignment]
 
-from ..evidence import (
+from paretoplanner.edge.capabilities import EdgeRuntime, ExecutionAudit
+from paretoplanner.edge.metrics import GraphRole, metrics_from_qai_hub
+from paretoplanner.evidence import (
     CloudOpexCost,
     Cost,
     DeviceInfo,
@@ -48,9 +50,7 @@ from ..evidence import (
     Verdict,
     WorkloadFingerprint,
 )
-from ..evidence.stack import DeviceKind, NumericsSpec
-from .capabilities import EdgeRuntime, ExecutionAudit
-from .metrics import GraphRole, metrics_from_qai_hub
+from paretoplanner.evidence.stack import DeviceKind, NumericsSpec
 
 
 def load_qai_hub_token(env_path: Path | None = None) -> str | None:

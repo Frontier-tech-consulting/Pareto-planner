@@ -12,7 +12,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..evidence import Cost, EvidenceRecord, EvidenceStatus, Metrics, Quality
+from paretoplanner.evidence import Cost, EvidenceRecord, EvidenceStatus, Metrics, Quality
 
 
 @dataclass(frozen=True)
@@ -407,7 +407,13 @@ def synthesize_record(
     ``measured=False`` produces a ``modelled`` record — the flag is the caller
     stating what it did, not a label the planner infers afterwards.
     """
-    from ..evidence import DeviceInfo, EvidenceStatus, SoftwareInfo, Verdict, WorkloadFingerprint
+    from paretoplanner.evidence import (
+        DeviceInfo,
+        EvidenceStatus,
+        SoftwareInfo,
+        Verdict,
+        WorkloadFingerprint,
+    )
 
     provenance = EvidenceStatus.MEASURED if measured else EvidenceStatus.MODELLED
     return EvidenceRecord(

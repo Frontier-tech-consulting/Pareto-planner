@@ -17,8 +17,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from ..environments import EdgeEnvironment, Environment, RackEnvironment
-from ..evidence import (
+from paretoplanner.environments import EdgeEnvironment, Environment, RackEnvironment
+from paretoplanner.evidence import (
     CloudOpexCost,
     Cost,
     DeviceInfo,
@@ -33,12 +33,12 @@ from ..evidence import (
     deterministic_id,
     estimate_capex_cost,
 )
-from ..targets import QuantId, get, get_backend, resolve
-from ..workload import ModelArchSpec, WorkloadSpec
-from .calibrate import calibrate_efficiencies
-from .partition import InfeasiblePartitionError, partition_prefill_decode
-from .quant import get_quant_format
-from .roofline import evaluate_roofline
+from paretoplanner.targets import QuantId, get, get_backend, resolve
+from paretoplanner.workload import ModelArchSpec, WorkloadSpec
+from paretoplanner.simulate.calibrate import calibrate_efficiencies
+from paretoplanner.simulate.partition import InfeasiblePartitionError, partition_prefill_decode
+from paretoplanner.simulate.quant import get_quant_format
+from paretoplanner.simulate.roofline import evaluate_roofline
 
 #: Fallback architecture specs for common open models when WorkloadSpec.model_arch is omitted.
 MODEL_ARCH_PRESETS: dict[str, ModelArchSpec] = {

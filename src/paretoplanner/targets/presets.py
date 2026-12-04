@@ -15,8 +15,8 @@ them silently is a classic way to manufacture a fake speedup.
 
 from __future__ import annotations
 
-from ..evidence import EvidenceStatus
-from .isa import ISA, DeviceClass, ISATarget, MemKind
+from paretoplanner.evidence import EvidenceStatus
+from paretoplanner.targets.isa import ISA, DeviceClass, ISATarget, MemKind
 
 _NVIDIA_SPECS = "https://www.nvidia.com/en-us/data-center/"
 _AMD_SPECS = "https://www.amd.com/en/products/accelerators/instinct.html"

@@ -16,8 +16,8 @@ from itertools import product
 from pathlib import Path
 from typing import Any
 
-from ..evidence import Metrics, estimate_opex_cost
-from ..ports import ServingPort  # noqa: F401 - re-exported contract for adapter authors
+from paretoplanner.evidence import Metrics, estimate_opex_cost
+from paretoplanner.ports import ServingPort  # noqa: F401 - re-exported contract for adapter authors
 
 # vLLM config keys -> serve flags, with value coercion. Keys outside this
 # table are rejected rather than passed through: an unmapped knob silently

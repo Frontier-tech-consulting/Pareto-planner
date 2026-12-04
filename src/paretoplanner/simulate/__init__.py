@@ -2,21 +2,21 @@
 
 from __future__ import annotations
 
-from .calibrate import (
+from paretoplanner.simulate.calibrate import (
     CALIBRATED_UNCERTAINTY_PCT,
     DEFAULT_UNCERTAINTY_PCT,
     CalibrationReport,
     calibrate_efficiencies,
 )
-from .engine import MODEL_ARCH_PRESETS, resolve_model_arch, simulate
-from .partition import (
+from paretoplanner.simulate.engine import MODEL_ARCH_PRESETS, resolve_model_arch, simulate
+from paretoplanner.simulate.partition import (
     InfeasiblePartitionError,
     PartitionPlan,
     StagePlacement,
     partition_prefill_decode,
 )
-from .quant import QUANT_FORMATS, QuantFormat, get_quant_format
-from .roofline import (
+from paretoplanner.simulate.quant import QUANT_FORMATS, QuantFormat, get_quant_format
+from paretoplanner.simulate.roofline import (
     ITL_P95_MULTIPLIER,
     TTFT_P95_MULTIPLIER,
     VRAM_USABLE_FRACTION,

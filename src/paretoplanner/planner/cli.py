@@ -17,9 +17,9 @@ import json
 import sys
 from pathlib import Path
 
-from ..evidence import EvidenceStore
-from ..workload import WorkloadSpec
-from .core import PlannerConstraints, amdahl_ceiling, build_plan_dossier
+from paretoplanner.evidence import EvidenceStore
+from paretoplanner.planner.core import PlannerConstraints, amdahl_ceiling, build_plan_dossier
+from paretoplanner.workload import WorkloadSpec
 
 
 def _plan(args: argparse.Namespace) -> int:
@@ -101,7 +101,7 @@ def _plan(args: argparse.Namespace) -> int:
 
 
 def _import_ohlala(args: argparse.Namespace) -> int:
-    from .ohlala_import import import_ohlala_results
+    from paretoplanner.planner.ohlala_import import import_ohlala_results
 
     count = import_ohlala_results(args.source, args.out)
     print(f"imported {count} records into {args.out}")

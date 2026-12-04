@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .backends import (
+from paretoplanner.targets.backends import (
     ALL_BACKENDS,
     BACKENDS,
     DType,
@@ -13,7 +13,7 @@ from .backends import (
     get_backend,
     resolve,
 )
-from .gpu_adapters import (
+from paretoplanner.targets.gpu_adapters import (
     ALL_GPU_ADAPTERS,
     GPU_ADAPTERS,
     AdapterCompatibility,
@@ -25,8 +25,8 @@ from .gpu_adapters import (
     get_gpu_adapter,
     stack_plan_for_target,
 )
-from .isa import ISA, DeviceClass, ISATarget, MemKind
-from .presets import (
+from paretoplanner.targets.isa import ISA, DeviceClass, ISATarget, MemKind
+from paretoplanner.targets.presets import (
     ALL_TARGETS,
     TARGETS,
     by_device_class,
