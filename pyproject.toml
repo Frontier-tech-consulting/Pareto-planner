@@ -50,7 +50,7 @@ cpu-torch = ["torch>=2.6"]
 # the probe reports "not-installed" or "platform-unsupported" rather than failing
 # the import, so these extras are additive and never required by the core.
 #   CUDA   nvidia-ml-py  (NVML; pure Python)
-#   ROCm   pyrsmi        (AMD SMI; amdsmi ships inside ROCm on Linux)
+#   ROCm   pyrsmi        (pip path; amdsmi is tried first when ROCm provides it)
 #   oneAPI dpctl         (SYCL / Level Zero device enumeration)
 #   Metal  mlx           (Apple silicon only)
 #   Vulkan wgpu          (wgpu-py)

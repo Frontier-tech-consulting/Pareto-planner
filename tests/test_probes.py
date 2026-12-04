@@ -161,3 +161,125 @@ def test_mock_adapter_never_reports_measured():
 
     workload = types.SimpleNamespace(traffic=types.SimpleNamespace(concurrency=1))
     assert MockServingAdapter().run(workload)["measured"] is False
+
+
+# --- regression tests for the Gemini-4-neon code-review findings ---------------
+
+
+class _FakeWgpuGpu:
+    def __init__(self, adapter: object | None) -> None:
+        self._adapter = adapter
+
+    def request_adapter_sync(self, power_preference: str = "") -> object | None:
+        return self._adapter
+
+
+def test_vulkan_probe_reports_no_device_when_wgpu_returns_none(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """request_adapter_sync returns None rather than raising; the probe must not
+    fabricate a MEASURED device from that."""
+    monkeypatch.setitem(sys.modules, "wgpu", types.SimpleNamespace(gpu=_FakeWgpuGpu(None)))
+    result = probes_module.probe_vulkan()
+    assert result.available is False
+    assert result.reason == "no-device"
+    assert result.device is None
+
+
+def test_vulkan_probe_reads_a_real_adapter(monkeypatch: pytest.MonkeyPatch):
+    adapter = types.SimpleNamespace(info={"device": "Fake Vulkan GPU"})
+    monkeypatch.setitem(sys.modules, "wgpu", types.SimpleNamespace(gpu=_FakeWgpuGpu(adapter)))
+    result = probes_module.probe_vulkan()
+    assert result.available is True
+    assert result.device is not None
+    assert result.device.name == "Fake Vulkan GPU"
+
+
+def test_cpu_probe_is_architecture_gated(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(probes_module.platform, "machine", lambda: "arm64")
+    assert probes_module.probe_cpu(ISA.AVX).available is False
+    assert "arch-unsupported" in probes_module.probe_cpu(ISA.AVX).reason
+    assert probes_module.probe_cpu(ISA.NEON).available is True
+
+    monkeypatch.setattr(probes_module.platform, "machine", lambda: "x86_64")
+    assert probes_module.probe_cpu(ISA.NEON).available is False
+    assert probes_module.probe_cpu(ISA.AVX).available is True
+
+
+def test_probe_isa_keeps_the_requested_isa_and_reads_the_vendor(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """SYCL and oneAPI share dpctl but must not relabel each other, and the
+    vendor comes from the device rather than being assumed to be Intel."""
+
+    class _Device:
+        name = "Fake SYCL Device"
+        vendor = "NVIDIA Corporation"
+        device_type = "gpu"
+        global_mem_size = 8 * 1024**3
+
+    monkeypatch.setitem(sys.modules, "dpctl", types.SimpleNamespace(get_devices=lambda: [_Device()]))
+    sycl = probe_isa(ISA.SYCL)
+    oneapi = probe_isa(ISA.ONEAPI)
+    assert sycl.isa is ISA.SYCL
+    assert oneapi.isa is ISA.ONEAPI
+    assert sycl.device is not None and sycl.device.vendor == "nvidia"
+
+
+class _FakeRocml:
+    @staticmethod
+    def smi_initialize() -> None: ...
+
+    @staticmethod
+    def smi_shutdown() -> None: ...
+
+    @staticmethod
+    def smi_get_device_count() -> int:
+        return 1
+
+    @staticmethod
+    def smi_get_device_name(index: int) -> str:
+        return "AMD Instinct MI300X"
+
+    @staticmethod
+    def smi_get_device_memory_total(index: int, kind: str) -> int:
+        return 192 * 1024**3
+
+
+def test_rocm_probe_falls_back_to_pyrsmi(monkeypatch: pytest.MonkeyPatch):
+    """The probe-amd extra installs pyrsmi, so the probe must be able to use it."""
+    monkeypatch.setitem(sys.modules, "amdsmi", None)  # force ImportError
+    monkeypatch.setitem(sys.modules, "pyrsmi", types.SimpleNamespace(rocml=_FakeRocml))
+    result = probes_module.probe_rocm()
+    assert result.available is True
+    assert result.sdk == "pyrsmi"
+    assert result.device is not None and result.device.vendor == "amd"
+
+
+def _fake_mlx(*, available: bool, info: dict | None = None) -> types.SimpleNamespace:
+    return types.SimpleNamespace(
+        metal=types.SimpleNamespace(is_available=lambda: available),
+        device_info=lambda: info or {},
+    )
+
+
+def test_metal_probe_queries_availability(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(probes_module.platform, "system", lambda: "Darwin")
+    fake = _fake_mlx(available=False)
+    monkeypatch.setitem(sys.modules, "mlx", types.SimpleNamespace(core=fake))
+    monkeypatch.setitem(sys.modules, "mlx.core", fake)
+    result = probes_module.probe_metal()
+    assert result.available is False
+    assert result.reason == "no-device"
+
+
+def test_metal_probe_reads_device_info_when_available(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(probes_module.platform, "system", lambda: "Darwin")
+    fake = _fake_mlx(available=True, info={"device_name": "Apple M4", "memory_size": 16 * 1024**3})
+    monkeypatch.setitem(sys.modules, "mlx", types.SimpleNamespace(core=fake))
+    monkeypatch.setitem(sys.modules, "mlx.core", fake)
+    result = probes_module.probe_metal()
+    assert result.available is True
+    assert result.device is not None
+    assert result.device.name == "Apple M4"
+    assert result.device.vram_gb == 16.0

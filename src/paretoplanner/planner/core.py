@@ -24,7 +24,9 @@ class FrontierPoint:
 
     ``provenance`` and ``bound`` travel with the point so no downstream renderer
     can lose the label: a modelled point plotted as if measured is the failure
-    this field exists to prevent.
+    this field exists to prevent. ``provenance`` defaults to ``unverified`` (fail
+    closed), so a point constructed without an explicit provenance can never be
+    mistaken for a measurement.
     """
 
     record_id: str
@@ -33,7 +35,7 @@ class FrontierPoint:
     cost_usd_per_1m: float
     latency_p95_ms: float
     label: str = ""
-    provenance: str = EvidenceStatus.MEASURED.value
+    provenance: str = EvidenceStatus.UNVERIFIED.value
     #: ``compute`` | ``memory`` from the simulator, absent on measured rows.
     bound: str | None = None
 
@@ -167,6 +169,7 @@ def amdahl_ceiling(
     optimized_speedup: float,
     *,
     measured_e2e_speedup: float | None = None,
+    stated_cap: float | None = None,
     tolerance: float = 0.02,
 ) -> dict[str, Any]:
     """The honest ceiling: if `optimized_component` got infinitely faster, what is left?
@@ -174,28 +177,34 @@ def amdahl_ceiling(
     Mirrors the ohlala discipline: state the share, state the cap, never sell a
     kernel win that the model level cannot express.
 
-    Two consistency rules are enforced here because a source document that
+    Three consistency rules are enforced here because a source document that
     violates them is reporting an impossible measurement, and the caller is about
     to quote it:
 
     1. ``infinite_speedup_cap`` must equal ``1 / (1 - share)``. It does by
        construction, so this is an assertion the arithmetic has not been
        hand-edited; a tolerance absorbs rounding in the inputs.
-    2. When ``measured_e2e_speedup`` is supplied it may not exceed the cap
-       (beyond ``tolerance``). The real case this rejects: a benchmark doc
-       reporting an 11.2 % scan share (cap 1.126x) alongside a 1.28x end-to-end
-       speedup. Both cannot be true, and shipping both is how a dossier starts
-       lying.
+    2. When ``stated_cap`` is supplied it must agree with ``1/(1-share)`` within
+       ``tolerance``. This is the rule that rejects the real ohlala document: an
+       11.2 % scan share implies a 1.126x cap, and the doc states 1.06x.
+    3. When ``measured_e2e_speedup`` is supplied it may not exceed the cap
+       (beyond ``tolerance``) — the same doc's 1.28x end-to-end.
     """
     total = sum(component_times_ms.values())
     if total <= 0:
         raise ValueError("component_times_ms must sum to a positive total")
+    if any(value < 0 for value in component_times_ms.values()):
+        raise ValueError("component_times_ms must not contain negative times")
+    if tolerance < 0:
+        raise ValueError("tolerance must be non-negative")
     if optimized_component not in component_times_ms:
         raise KeyError(f"unknown component {optimized_component!r}; have {sorted(component_times_ms)}")
     if optimized_speedup <= 1.0:
         raise ValueError("optimized_speedup must exceed 1.0")
     if measured_e2e_speedup is not None and measured_e2e_speedup <= 1.0:
         raise ValueError("measured_e2e_speedup must exceed 1.0 when supplied")
+    if stated_cap is not None and stated_cap < 1.0:
+        raise ValueError("stated_cap must be at least 1.0: a cap is a speedup")
 
     share = component_times_ms[optimized_component] / total
     remaining = total - component_times_ms[optimized_component]
@@ -212,7 +221,16 @@ def amdahl_ceiling(
             f"(share={share:.4f}, total={total:.3f} ms)"
         )
 
-    # Rule 2: a measured end-to-end speedup may not exceed the ceiling.
+    # Rule 2: a stated cap must be the cap the share implies. This is the check
+    # that rejects the ohlala document's 11.2% share against its 1.06x claim.
+    if stated_cap is not None and share < 1.0 and abs(stated_cap - derived_cap) > tolerance * derived_cap:
+        raise ValueError(
+            f"incoherent Amdahl inputs: stated cap {stated_cap:.4f}x != "
+            f"1/(1-share) = {derived_cap:.4f}x (share={share:.4f}, "
+            f"total={total:.3f} ms). One of the two numbers is wrong; do not ship both."
+        )
+
+    # Rule 3: a measured end-to-end speedup may not exceed the ceiling.
     if measured_e2e_speedup is not None and measured_e2e_speedup > infinite_speedup_cap * (1.0 + tolerance):
         raise ValueError(
             f"incoherent Amdahl inputs: measured e2e speedup {measured_e2e_speedup:.3f}x "
@@ -235,6 +253,8 @@ def amdahl_ceiling(
     if measured_e2e_speedup is not None:
         result["measured_e2e_speedup"] = round(measured_e2e_speedup, 4)
         result["within_ceiling"] = measured_e2e_speedup <= infinite_speedup_cap * (1.0 + tolerance)
+    if stated_cap is not None:
+        result["stated_cap"] = round(stated_cap, 4)
     return result
 
 
@@ -321,7 +341,25 @@ def build_plan_dossier(
     )
 
     measured = [r for r in eligible if r.provenance is EvidenceStatus.MEASURED]
-    modelled = [r for r in eligible if r.provenance is not EvidenceStatus.MEASURED]
+    # Only ``modelled`` and ``vendor_claim`` are admissible as "not measured". A
+    # record with no provenance (unverified) or no silicon (arch_ready) is not a
+    # weaker measurement, it is not a measurement at all, and allow_modelled must
+    # not be able to recommend it.
+    modelled = [
+        r
+        for r in eligible
+        if r.provenance in (EvidenceStatus.MODELLED, EvidenceStatus.VENDOR_CLAIM)
+    ]
+    inadmissible = [
+        r
+        for r in eligible
+        if r.provenance in (EvidenceStatus.UNVERIFIED, EvidenceStatus.ARCH_READY)
+    ]
+    if inadmissible:
+        dossier.warnings.append(
+            f"{len(inadmissible)} record(s) with provenance unverified/arch_ready "
+            "are not admissible to either frontier"
+        )
 
     dossier.measured_frontier, measured_dominated = compute_frontier(measured)
     dossier.modelled_frontier, modelled_dominated = compute_frontier(modelled)
@@ -344,8 +382,11 @@ def build_plan_dossier(
                     "to recommend from the modelled frontier"
                 )
                 dossier.warnings.append(dossier.recommendation_reason)
-        elif dossier.measured_frontier:
-            dossier.recommendation_reason = "no measured point satisfies the constraints"
+        elif not dossier.measured_frontier:
+            # recommend() falls back to the whole (non-empty) measured frontier
+            # when no point satisfies the constraints, so a None here means the
+            # measured frontier itself is empty and there is nothing modelled.
+            dossier.recommendation_reason = "no admissible frontier points for this workload"
     elif chosen.provenance != EvidenceStatus.MEASURED.value:  # pragma: no cover - defensive
         dossier.warnings.append("recommendation is not a measured point")
 

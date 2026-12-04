@@ -16,6 +16,7 @@ Guarantees:
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import get_args
 
 from paretoplanner.environments import EdgeEnvironment, Environment, RackEnvironment
 from paretoplanner.evidence import (
@@ -64,11 +65,12 @@ def resolve_model_arch(workload: WorkloadSpec) -> ModelArchSpec:
     return MODEL_ARCH_PRESETS["Qwen/Qwen2.5-7B"]
 
 
-#: The DeviceInfo vendor vocabulary. A preset vendor not listed here must be
-#: added to ``DeviceInfo.vendor`` before it can be emitted — never silently
-#: relabelled. The old fallback mapped intel/generic to "cpu", which corrupted
-#: the device identity of every Intel record it touched.
-_DEVICE_VENDORS = frozenset({"nvidia", "amd", "intel", "apple", "qualcomm", "generic", "cpu"})
+#: The DeviceInfo vendor vocabulary, derived from the schema so the two cannot
+#: drift. A preset vendor not listed there must be added to ``DeviceInfo.vendor``
+#: before it can be emitted — never silently relabelled. The old fallback mapped
+#: intel/generic to "cpu", which corrupted the device identity of every Intel
+#: record it touched.
+_DEVICE_VENDORS = frozenset(get_args(DeviceInfo.model_fields["vendor"].annotation))
 
 
 def _vendor_literal(vendor: str) -> str:

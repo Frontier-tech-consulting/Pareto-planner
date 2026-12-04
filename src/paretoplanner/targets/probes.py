@@ -91,6 +91,8 @@ def probe_cuda() -> ProbeResult:
         handle = pynvml.nvmlDeviceGetHandleByIndex(0)
         raw_name = pynvml.nvmlDeviceGetName(handle)
         name = raw_name.decode() if isinstance(raw_name, bytes) else str(raw_name)
+        raw_driver = pynvml.nvmlSystemGetDriverVersion()
+        driver = raw_driver.decode() if isinstance(raw_driver, bytes) else str(raw_driver)
         total = int(pynvml.nvmlDeviceGetMemoryInfo(handle).total)
         return ProbeResult(
             isa=ISA.CUDA,
@@ -104,7 +106,7 @@ def probe_cuda() -> ProbeResult:
                 status=EvidenceStatus.VENDOR_CLAIM,
             ),
             details={
-                "driver": str(pynvml.nvmlSystemGetDriverVersion()),
+                "driver": driver,
                 "device_count": count,
             },
             reason="ok",
@@ -121,7 +123,7 @@ def probe_rocm() -> ProbeResult:
     try:
         import amdsmi  # type: ignore[import-not-found]
     except ImportError:
-        return _unavailable(ISA.ROCM, "amdsmi", "not-installed")
+        return _probe_rocm_via_pyrsmi()
     try:
         amdsmi.amdsmi_init()
         handles = list(amdsmi.amdsmi_get_processor_handles())
@@ -154,27 +156,79 @@ def probe_rocm() -> ProbeResult:
             amdsmi.amdsmi_shut_down()
 
 
-def probe_oneapi() -> ProbeResult:
-    """Intel oneAPI / SYCL via ``dpctl`` (Level Zero backend when present)."""
+def _probe_rocm_via_pyrsmi() -> ProbeResult:
+    """Fallback for the pip-installable ``pyrsmi`` package (``pyrsmi.rocml``)."""
+    try:
+        from pyrsmi import rocml  # type: ignore[import-not-found]
+    except ImportError:
+        return _unavailable(ISA.ROCM, "amdsmi", "not-installed")
+    try:
+        rocml.smi_initialize()
+        if int(rocml.smi_get_device_count()) < 1:
+            return _unavailable(ISA.ROCM, "pyrsmi", "no-device")
+        name = str(rocml.smi_get_device_name(0))
+        total = int(rocml.smi_get_device_memory_total(0, "VRAM"))
+        return ProbeResult(
+            isa=ISA.ROCM,
+            sdk="pyrsmi",
+            available=True,
+            evidence=EvidenceStatus.MEASURED,
+            device=DeviceInfo(
+                vendor="amd",
+                name=name,
+                vram_gb=round(total / 1024**3, 1),
+                status=EvidenceStatus.VENDOR_CLAIM,
+            ),
+            details={"device_count": int(rocml.smi_get_device_count())},
+            reason="ok",
+        )
+    except Exception as exc:
+        return _unavailable(ISA.ROCM, "pyrsmi", f"runtime-error: {exc}")
+    finally:
+        with contextlib.suppress(Exception):
+            rocml.smi_shutdown()
+
+
+def _oneapi_vendor(device: Any) -> str:
+    """Map a dpctl device vendor onto the DeviceInfo vocabulary, failing closed."""
+    raw = str(getattr(device, "vendor", "") or "").lower()
+    if "intel" in raw:
+        return "intel"
+    if "nvidia" in raw:
+        return "nvidia"
+    if "amd" in raw or "advanced micro" in raw:
+        return "amd"
+    if "apple" in raw:
+        return "apple"
+    return "generic"
+
+
+def probe_oneapi(expected_isa: ISA = ISA.ONEAPI) -> ProbeResult:
+    """Intel oneAPI / SYCL via ``dpctl`` (Level Zero backend when present).
+
+    ``dpctl`` can enumerate non-Intel devices (it is a SYCL runtime, not an
+    Intel runtime), so the vendor is read from the device rather than assumed.
+    ``expected_isa`` keeps ``probe_isa(ISA.SYCL)`` reporting SYCL, not oneAPI.
+    """
     try:
         import dpctl  # type: ignore[import-not-found]
     except ImportError:
-        return _unavailable(ISA.ONEAPI, "dpctl", "not-installed")
+        return _unavailable(expected_isa, "dpctl", "not-installed")
     try:
         devices = list(dpctl.get_devices())
         if not devices:
-            return _unavailable(ISA.ONEAPI, "dpctl", "no-device")
+            return _unavailable(expected_isa, "dpctl", "no-device")
         gpus = [d for d in devices if "gpu" in str(getattr(d, "device_type", "")).lower()]
         chosen = (gpus or devices)[0]
         memory = int(getattr(chosen, "global_mem_size", 0) or 0)
         return ProbeResult(
-            isa=ISA.ONEAPI,
+            isa=expected_isa,
             sdk="dpctl",
             available=True,
             evidence=EvidenceStatus.MEASURED,
             device=DeviceInfo(
-                vendor="intel",
-                name=str(getattr(chosen, "name", "intel-device")),
+                vendor=_oneapi_vendor(chosen),
+                name=str(getattr(chosen, "name", "sycl-device")),
                 vram_gb=round(memory / 1024**3, 1),
                 status=EvidenceStatus.VENDOR_CLAIM,
             ),
@@ -182,25 +236,54 @@ def probe_oneapi() -> ProbeResult:
             reason="ok",
         )
     except Exception as exc:
-        return _unavailable(ISA.ONEAPI, "dpctl", f"runtime-error: {exc}")
+        return _unavailable(expected_isa, "dpctl", f"runtime-error: {exc}")
 
 
 def probe_metal() -> ProbeResult:
-    """Apple Metal via MLX, the runtime that can actually execute on it."""
+    """Apple Metal via MLX, the runtime that can actually execute on it.
+
+    Metal availability is queried, not assumed: an Intel Mac or a macOS VM can
+    import MLX and still have no Metal device. ``mx.metal.is_available()`` is the
+    surviving gate; ``mx.metal.device_info()`` is deprecated in favour of the
+    top-level ``mx.device_info()``.
+    """
     if platform.system() != "Darwin":
         return _unavailable(ISA.METAL, "mlx", "platform-unsupported")
     try:
-        import mlx.core  # type: ignore[import-not-found]  # noqa: F401
+        import mlx.core as mx  # type: ignore[import-not-found]
     except ImportError:
         return _unavailable(ISA.METAL, "mlx", "not-installed")
-    chip = _chip_name()
+
+    is_available = getattr(getattr(mx, "metal", None), "is_available", None)
+    if not callable(is_available):
+        return _unavailable(ISA.METAL, "mlx", "cannot-verify-metal")
+    try:
+        if not is_available():
+            return _unavailable(ISA.METAL, "mlx", "no-device")
+        device_info = getattr(mx, "device_info", None)
+        info = device_info() if callable(device_info) else {}
+    except Exception as exc:
+        return _unavailable(ISA.METAL, "mlx", f"runtime-error: {exc}")
+
+    details = (
+        {k: v for k, v in info.items() if isinstance(v, (str, int, float, bool))}
+        if isinstance(info, dict)
+        else {}
+    )
+    name = str(details.get("device_name") or details.get("name") or _chip_name())
+    memory = details.get("memory_size") or details.get("memory") or 0
     return ProbeResult(
         isa=ISA.METAL,
         sdk="mlx",
         available=True,
         evidence=EvidenceStatus.MEASURED,
-        device=DeviceInfo(vendor="apple", name=chip, status=EvidenceStatus.VENDOR_CLAIM),
-        details={"chip": chip, "machine": platform.machine(), "system": platform.system()},
+        device=DeviceInfo(
+            vendor="apple",
+            name=name,
+            vram_gb=round(int(memory) / 1024**3, 1) if memory else 0.0,
+            status=EvidenceStatus.VENDOR_CLAIM,
+        ),
+        details=details,
         reason="ok",
     )
 
@@ -223,13 +306,21 @@ def probe_npu() -> ProbeResult:
     )
 
 
-def probe_cpu() -> ProbeResult:
-    """The host CPU. NEON on arm64, AVX on x86_64 — we are running on it."""
+def probe_cpu(expected_isa: ISA | None = None) -> ProbeResult:
+    """The host CPU. NEON on arm64, AVX on x86_64 — we are running on it.
+
+    ``expected_isa`` lets ``probe_isa(ISA.AVX)`` answer honestly on an arm64
+    host: the architecture must match, or the probe reports arch-unsupported
+    rather than claiming the other ISA's silicon.
+    """
     machine = platform.machine().lower()
-    isa = ISA.NEON if machine in ("arm64", "aarch64") else ISA.AVX
+    host_isa = ISA.NEON if machine in ("arm64", "aarch64") else ISA.AVX
+    wanted = expected_isa or host_isa
+    if wanted != host_isa:
+        return _unavailable(wanted, "platform", f"arch-unsupported: host is {machine}")
     name = _chip_name()
     return ProbeResult(
-        isa=isa,
+        isa=wanted,
         sdk="platform",
         available=True,
         evidence=EvidenceStatus.MEASURED,
@@ -247,6 +338,10 @@ def probe_vulkan() -> ProbeResult:
         return _unavailable(ISA.VULKAN, "wgpu", "not-installed")
     try:
         adapter = wgpu.gpu.request_adapter_sync(power_preference="high-performance")
+        # request_adapter_sync returns None when no adapter matches; it does not
+        # raise. Without this guard the probe would fabricate a MEASURED device.
+        if adapter is None:
+            return _unavailable(ISA.VULKAN, "wgpu", "no-device")
         info = getattr(adapter, "info", None)
         name = str(info.get("device")) if isinstance(info, dict) and info.get("device") else "vulkan-device"
         return ProbeResult(
@@ -262,18 +357,19 @@ def probe_vulkan() -> ProbeResult:
         return _unavailable(ISA.VULKAN, "wgpu", f"runtime-error: {exc}")
 
 
-#: One probe per ISA. CPU/AVX/NEON share the platform probe; oneAPI and SYCL
-#: share dpctl, because SYCL is the programming model dpctl enumerates.
+#: One probe per ISA. AVX/NEON are architecture-gated, oneAPI and SYCL share
+#: dpctl (SYCL is the programming model dpctl enumerates) but keep their own ISA
+#: label, and CPU is the ungated host probe.
 PROBES: dict[ISA, Callable[[], ProbeResult]] = {
     ISA.CUDA: probe_cuda,
     ISA.ROCM: probe_rocm,
-    ISA.ONEAPI: probe_oneapi,
-    ISA.SYCL: probe_oneapi,
+    ISA.ONEAPI: lambda: probe_oneapi(ISA.ONEAPI),
+    ISA.SYCL: lambda: probe_oneapi(ISA.SYCL),
     ISA.METAL: probe_metal,
     ISA.NPU: probe_npu,
     ISA.VULKAN: probe_vulkan,
-    ISA.AVX: probe_cpu,
-    ISA.NEON: probe_cpu,
+    ISA.AVX: lambda: probe_cpu(ISA.AVX),
+    ISA.NEON: lambda: probe_cpu(ISA.NEON),
     ISA.CPU: probe_cpu,
 }
 

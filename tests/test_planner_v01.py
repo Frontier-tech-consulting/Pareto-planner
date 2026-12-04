@@ -15,6 +15,7 @@ from paretoplanner.evidence import (
     Cost,
     DeviceInfo,
     EvidenceRecord,
+    EvidenceStatus,
     Metrics,
     Quality,
     SoftwareInfo,
@@ -22,6 +23,7 @@ from paretoplanner.evidence import (
     WorkloadFingerprint,
 )
 from paretoplanner.planner import (
+    FrontierPoint,
     amdahl_ceiling,
     build_plan_dossier,
     compute_frontier,
@@ -58,6 +60,24 @@ def test_frontier_points_carry_provenance_and_bound():
     point = frontier[0]
     assert point.provenance == "modelled"
     assert point.bound == "memory"
+
+
+def test_frontier_point_provenance_defaults_to_unverified():
+    """Fail closed: a point built without provenance is never a measurement."""
+    point = FrontierPoint("x", {}, 0.8, 0.5, 100.0)
+    assert point.provenance == EvidenceStatus.UNVERIFIED.value
+
+
+def test_unverified_records_are_not_admissible_to_the_modelled_frontier():
+    """unverified/arch_ready are not weaker measurements, they are not
+    measurements; allow_modelled=True must not be able to recommend them."""
+    unverified = _record("u", 0.9, 0.4, 100.0, provenance="unverified")
+    modelled = _record("m", 0.8, 0.4, 100.0, provenance="modelled")
+    dossier = build_plan_dossier([unverified, modelled], workload_name="w")
+    ids = {p.record_id for p in dossier.modelled_frontier}
+    assert "m" in ids
+    assert "u" not in ids
+    assert any("unverified/arch_ready" in warning for warning in dossier.warnings)
 
 
 def test_measured_and_modelled_frontiers_are_computed_separately():
@@ -126,15 +146,27 @@ def test_amdahl_rejects_the_real_ohlala_source_contradiction():
     assert ok["measured_e2e_speedup"] == pytest.approx(1.12)
 
 
-def test_amdahl_cap_is_always_one_over_one_minus_share():
-    with pytest.raises(ValueError, match="1/\\(1-share\\)"):
-        # Hand-edited inputs: a 50% share cannot yield a 3x cap.
-        amdahl_ceiling(
-            {"a": 100.0, "b": 100.0},
-            "a",
-            2.0,
-            tolerance=-1.0,  # impossible tolerance forces the derivation check to fire
-        )
+def test_amdahl_rejects_a_stated_cap_that_contradicts_the_share():
+    """The other half of the doc contradiction: an 11.2% share implies 1.126x,
+    and the document states a 1.06x cap. Rule 1 is a tautology by construction,
+    so the stated cap is what makes the check falsifiable."""
+    times = {"scan": 85.0, "moe_and_attention": 675.0}
+    with pytest.raises(ValueError, match="stated cap"):
+        amdahl_ceiling(times, "scan", 2.92, stated_cap=1.06)
+
+    # The cap the share actually implies is accepted and echoed back.
+    ok = amdahl_ceiling(times, "scan", 2.92, stated_cap=760.0 / 675.0)
+    assert ok["infinite_speedup_cap"] == pytest.approx(1.126, abs=0.001)
+    assert ok["stated_cap"] == pytest.approx(1.126, abs=0.001)
+
+
+def test_amdahl_rejects_impossible_inputs():
+    with pytest.raises(ValueError, match="negative"):
+        amdahl_ceiling({"a": -1.0, "b": 10.0}, "a", 2.0)
+    with pytest.raises(ValueError, match="non-negative"):
+        amdahl_ceiling({"a": 1.0, "b": 1.0}, "a", 2.0, tolerance=-1.0)
+    with pytest.raises(ValueError, match="at least 1.0"):
+        amdahl_ceiling({"a": 1.0, "b": 1.0}, "a", 2.0, stated_cap=0.5)
 
 
 def test_dossier_amdahl_table_and_diff_flow_through():
