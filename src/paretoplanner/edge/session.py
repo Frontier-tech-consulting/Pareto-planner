@@ -35,7 +35,21 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from ..evidence import (
+from paretoplanner.edge.capabilities import (
+    LITERT_LM_AVAILABLE,
+    BackendProbe,
+    FailureReason,
+    ProbeLayer,
+    backend_name,
+    litert_backend_classes,
+    probe_sdk_constructible,
+)
+from paretoplanner.edge.metrics import (
+    BYTES_PER_MIB,
+    metrics_from_litert_benchmark_info,
+    metrics_from_litert_session,
+)
+from paretoplanner.evidence import (
     DeviceInfo,
     EvidenceRecord,
     EvidenceStatus,
@@ -46,21 +60,7 @@ from ..evidence import (
     Verdict,
     WorkloadFingerprint,
 )
-from ..evidence.stack import NumericsSpec, runtime_stack_for
-from .capabilities import (
-    LITERT_LM_AVAILABLE,
-    BackendProbe,
-    FailureReason,
-    ProbeLayer,
-    backend_name,
-    litert_backend_classes,
-    probe_sdk_constructible,
-)
-from .metrics import (
-    BYTES_PER_MIB,
-    metrics_from_litert_benchmark_info,
-    metrics_from_litert_session,
-)
+from paretoplanner.evidence.stack import NumericsSpec, runtime_stack_for
 
 if LITERT_LM_AVAILABLE:
     import litert_lm

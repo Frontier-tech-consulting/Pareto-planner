@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from .core import (
+from paretoplanner.planner.core import (
     FrontierPoint,
     PlanDossier,
     PlannerConstraints,
     amdahl_ceiling,
+    build_plan_dossier,
     compute_frontier,
     config_diff,
     excluded_records,
@@ -18,6 +19,7 @@ __all__ = [
     "PlannerConstraints",
     "PlanDossier",
     "amdahl_ceiling",
+    "build_plan_dossier",
     "compute_frontier",
     "config_diff",
     "excluded_records",

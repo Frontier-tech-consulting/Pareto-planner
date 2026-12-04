@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .backends import (
+from paretoplanner.targets.backends import (
     ALL_BACKENDS,
     BACKENDS,
     DType,
@@ -13,7 +13,7 @@ from .backends import (
     get_backend,
     resolve,
 )
-from .gpu_adapters import (
+from paretoplanner.targets.gpu_adapters import (
     ALL_GPU_ADAPTERS,
     GPU_ADAPTERS,
     AdapterCompatibility,
@@ -25,14 +25,21 @@ from .gpu_adapters import (
     get_gpu_adapter,
     stack_plan_for_target,
 )
-from .isa import ISA, DeviceClass, ISATarget, MemKind
-from .presets import (
+from paretoplanner.targets.isa import ISA, DeviceClass, ISATarget, MemKind
+from paretoplanner.targets.presets import (
     ALL_TARGETS,
     TARGETS,
     by_device_class,
     by_isa,
     by_status,
     get,
+)
+from paretoplanner.targets.probes import (
+    PROBES,
+    ProbeResult,
+    device_info_from_probe,
+    probe_all,
+    probe_isa,
 )
 
 __all__ = [
@@ -51,6 +58,8 @@ __all__ = [
     "ISA",
     "ISATarget",
     "MemKind",
+    "PROBES",
+    "ProbeResult",
     "QuantId",
     "ResolutionVerdict",
     "RuntimeBackend",
@@ -60,9 +69,12 @@ __all__ = [
     "by_isa",
     "by_status",
     "check_adapter_compatibility",
+    "device_info_from_probe",
     "get",
     "get_backend",
     "get_gpu_adapter",
+    "probe_all",
+    "probe_isa",
     "resolve",
     "stack_plan_for_target",
 ]

@@ -46,6 +46,21 @@ edge = [
 # Install from the CPU index: uv pip install torch --index-url https://download.pytorch.org/whl/cpu
 cpu-torch = ["torch>=2.6"]
 
+# Live ISA probes (targets/probes.py). Each SDK is optional and platform-bound:
+# the probe reports "not-installed" or "platform-unsupported" rather than failing
+# the import, so these extras are additive and never required by the core.
+#   CUDA   nvidia-ml-py  (NVML; pure Python)
+#   ROCm   pyrsmi        (pip path; amdsmi is tried first when ROCm provides it)
+#   oneAPI dpctl         (SYCL / Level Zero device enumeration)
+#   Metal  mlx           (Apple silicon only)
+#   Vulkan wgpu          (wgpu-py)
+#   NPU    qai-hub       (already in [edge]; remote Workbench device)
+probe-nvidia = ["nvidia-ml-py>=12"]
+probe-amd = ["pyrsmi>=0.1"]
+probe-intel = ["dpctl>=0.17"]
+probe-apple = ["mlx>=0.2"]
+probe-vulkan = ["wgpu>=0.15"]
+
 [project.scripts]
 paretoplanner = "paretoplanner.planner.cli:main"
 

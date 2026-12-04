@@ -25,8 +25,8 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Literal
 
-from .isa import ISA, ISATarget
-from .presets import get as get_target
+from paretoplanner.targets.isa import ISA, ISATarget
+from paretoplanner.targets.presets import get as get_target
 
 AdapterPortKind = Literal[
     "kernel", "runtime", "serving", "cluster", "edge", "comm", "storage", "verify"

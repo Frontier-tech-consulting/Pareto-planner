@@ -16,9 +16,10 @@ Guarantees:
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import get_args
 
-from ..environments import EdgeEnvironment, Environment, RackEnvironment
-from ..evidence import (
+from paretoplanner.environments import EdgeEnvironment, Environment, RackEnvironment
+from paretoplanner.evidence import (
     CloudOpexCost,
     Cost,
     DeviceInfo,
@@ -33,12 +34,12 @@ from ..evidence import (
     deterministic_id,
     estimate_capex_cost,
 )
-from ..targets import QuantId, get, get_backend, resolve
-from ..workload import ModelArchSpec, WorkloadSpec
-from .calibrate import calibrate_efficiencies
-from .partition import InfeasiblePartitionError, partition_prefill_decode
-from .quant import get_quant_format
-from .roofline import evaluate_roofline
+from paretoplanner.simulate.calibrate import calibrate_efficiencies
+from paretoplanner.simulate.partition import InfeasiblePartitionError, partition_prefill_decode
+from paretoplanner.simulate.quant import get_quant_format
+from paretoplanner.simulate.roofline import evaluate_roofline
+from paretoplanner.targets import QuantId, get, get_backend, resolve
+from paretoplanner.workload import ModelArchSpec, WorkloadSpec
 
 #: Fallback architecture specs for common open models when WorkloadSpec.model_arch is omitted.
 MODEL_ARCH_PRESETS: dict[str, ModelArchSpec] = {
@@ -64,8 +65,20 @@ def resolve_model_arch(workload: WorkloadSpec) -> ModelArchSpec:
     return MODEL_ARCH_PRESETS["Qwen/Qwen2.5-7B"]
 
 
+#: The DeviceInfo vendor vocabulary, derived from the schema so the two cannot
+#: drift. A preset vendor not listed there must be added to ``DeviceInfo.vendor``
+#: before it can be emitted — never silently relabelled. The old fallback mapped
+#: intel/generic to "cpu", which corrupted the device identity of every Intel
+#: record it touched.
+_DEVICE_VENDORS = frozenset(get_args(DeviceInfo.model_fields["vendor"].annotation))
+
+
 def _vendor_literal(vendor: str) -> str:
-    return vendor if vendor in ("nvidia", "amd", "cpu", "apple", "qualcomm") else "cpu"
+    if vendor not in _DEVICE_VENDORS:
+        raise ValueError(
+            f"unknown device vendor {vendor!r}; add it to DeviceInfo.vendor before emitting"
+        )
+    return vendor
 
 
 def _build_cost(

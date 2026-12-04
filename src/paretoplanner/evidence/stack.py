@@ -35,7 +35,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, model_validator
 
-from ..edge.capabilities import (
+from paretoplanner.edge.capabilities import (
     LITERT_LM_AVAILABLE,
     EdgeRuntime,
     backend_name,

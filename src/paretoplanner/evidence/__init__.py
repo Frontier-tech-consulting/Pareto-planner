@@ -28,14 +28,14 @@ from typing import Any, Literal
 import pydantic
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from .metrics import (
+from paretoplanner.evidence.metrics import (
     FlashAttnL0Metrics,
     L0Controls,
     L0KernelMetrics,
     Metrics,
     RMSNormL0Metrics,
 )
-from .stack import RuntimeStack
+from paretoplanner.evidence.stack import RuntimeStack
 
 CostModelType = Literal["cloud_opex", "sovereign_capex"]
 Layer = Literal["L0", "L1", "L2", "L3", "L4", "X1"]
@@ -107,7 +107,7 @@ class DeviceInfo(BaseModel):
     true and neither is inflated into the other.
     """
 
-    vendor: Literal["nvidia", "amd", "cpu", "apple", "qualcomm"]
+    vendor: Literal["nvidia", "amd", "intel", "apple", "qualcomm", "generic", "cpu"]
     name: str
     sm: int = 0
     vram_gb: float = 0.0
@@ -448,7 +448,7 @@ def env_git_sha(env: dict[str, str] | None = None) -> str:
     return env.get("PARETO_GIT_SHA", "")
 
 
-from .l0_import import (  # noqa: E402 - avoids circular import with EvidenceRecord
+from paretoplanner.evidence.l0_import import (  # noqa: E402 - avoids circular import with EvidenceRecord
     L0EvidenceKey,
     L0EvidenceRow,
     import_l0_jsonl,

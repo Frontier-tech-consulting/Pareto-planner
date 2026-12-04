@@ -19,8 +19,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-from ..gates import GateResult
-from . import (
+from paretoplanner.evidence import (
     DeviceInfo,
     EvidenceRecord,
     EvidenceStatus,
@@ -35,6 +34,7 @@ from . import (
     Verdict,
     WorkloadFingerprint,
 )
+from paretoplanner.gates import GateResult
 
 
 class L0EvidenceKey(BaseModel):

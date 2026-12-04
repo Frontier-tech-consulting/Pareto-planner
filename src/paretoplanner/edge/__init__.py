@@ -22,7 +22,7 @@ hardware until :func:`probe_target_device` can execute a real op.
 
 from __future__ import annotations
 
-from .capabilities import (
+from paretoplanner.edge.capabilities import (
     DOCUMENTED_BACKENDS,
     LITERT_LM_AVAILABLE,
     QAI_HUB_AVAILABLE,
@@ -42,7 +42,7 @@ from .capabilities import (
     qai_hub_compute_units,
     qai_hub_job_types,
 )
-from .metrics import (
+from paretoplanner.edge.metrics import (
     GraphRole,
     bytes_to_mb,
     metrics_from_litert_benchmark_info,
@@ -81,11 +81,11 @@ _QAI_HUB_EXPORTS = frozenset(
 def __getattr__(name: str):
     """Lazily expose session & QAI Hub runner symbols to avoid an evidence<->edge import cycle."""
     if name in _SESSION_EXPORTS:
-        from . import session
+        from paretoplanner.edge import session
 
         return getattr(session, name)
     if name in _QAI_HUB_EXPORTS:
-        from . import qai_hub_runner
+        from paretoplanner.edge import qai_hub_runner
 
         return getattr(qai_hub_runner, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

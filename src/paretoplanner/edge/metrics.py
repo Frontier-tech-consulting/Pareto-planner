@@ -32,8 +32,8 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any
 
-from ..evidence import Metrics
-from ..evidence.metrics import MIN_SAMPLES_FOR_P95
+from paretoplanner.evidence import Metrics
+from paretoplanner.evidence.metrics import MIN_SAMPLES_FOR_P95
 
 US_PER_MS = 1000.0
 BYTES_PER_MIB = 1024.0 * 1024.0

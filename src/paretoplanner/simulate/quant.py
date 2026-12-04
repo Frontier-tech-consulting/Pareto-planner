@@ -19,8 +19,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from ..evidence import EvidenceStatus
-from ..targets.backends import DType, QuantId
+from paretoplanner.evidence import EvidenceStatus
+from paretoplanner.targets.backends import DType, QuantId
 
 
 @dataclass(frozen=True)

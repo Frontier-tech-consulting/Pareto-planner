@@ -19,11 +19,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from ..evidence import EvidenceRecord, EvidenceStatus
-from ..targets.backends import QuantId, RuntimeBackend
-from ..targets.isa import ISATarget
-from ..workload import ModelArchSpec
-from .roofline import evaluate_roofline
+from paretoplanner.evidence import EvidenceRecord, EvidenceStatus
+from paretoplanner.simulate.roofline import evaluate_roofline
+from paretoplanner.targets.backends import QuantId, RuntimeBackend
+from paretoplanner.targets.isa import ISATarget
+from paretoplanner.workload import ModelArchSpec
 
 DEFAULT_UNCERTAINTY_PCT = 35.0
 CALIBRATED_UNCERTAINTY_PCT = 12.0

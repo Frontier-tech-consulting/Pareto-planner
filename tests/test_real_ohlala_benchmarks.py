@@ -245,7 +245,9 @@ def test_cli_end_to_end_with_real_evidence(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     dossier = json.loads((tmp_path / "dossier.json").read_text())
-    assert dossier["frontier"] == []
+    assert dossier["measured_frontier"] == []
+    assert dossier["modelled_frontier"] == []
+    assert dossier["recommendation"] is None
     assert all("cost" in reason for reason in dossier["records_excluded"].values())
 
 
