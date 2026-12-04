@@ -185,7 +185,7 @@ def validate_l0_evidence_gate(records: list[EvidenceRecord]) -> GateResult:
     Spec 01's review (finding #17) replaces it with a per-``head_dim`` budget for
     flash-attention; that budget needs measured per-shape data before it can be a
     threshold, so shipping a fabricated number here would be worse than shipping
-    the strict rule. Tightening later is a deliberate change with its own test.
+    the strict rule. Refining it later is a deliberate change with its own test.
     """
     if not records:
         return GateResult("G-evidence", False, "no L0 evidence records present")

@@ -33,6 +33,11 @@ Exit codes
 0  rows imported and the G-evidence gate passed
 1  rows imported but the gate failed (the detail names what is missing)
 2  no input file: nothing to import, and no row was fabricated
+3  the input could not be ingested (schema or parity error); nothing was written
+
+With no ``--jsonl`` or ``--results``, the script looks in its own ``results/``
+directory first, so a locally generated ``l0_evidence.jsonl`` is picked up
+without arguments.
 """
 
 from __future__ import annotations
@@ -46,6 +51,7 @@ from pathlib import Path
 from paretoplanner.evidence import EvidenceStore, import_l0_jsonl, validate_l0_evidence_gate
 
 DEFAULT_FILENAME = "l0_evidence.jsonl"
+DEFAULT_RESULTS_DIR = Path(__file__).resolve().parent / "results"
 
 UPSTREAM_HINT = """\
 No L0 evidence file found.
@@ -70,10 +76,9 @@ L0Controls, verdict.gate="pass", and a unique (kernel, config_winner, shape) key
 def _resolve_jsonl(jsonl: Path | None, results: Path | None) -> Path | None:
     if jsonl is not None:
         return jsonl if jsonl.is_file() else None
-    if results is not None:
-        candidate = results / DEFAULT_FILENAME
-        return candidate if candidate.is_file() else None
-    return None
+    directory = results if results is not None else DEFAULT_RESULTS_DIR
+    candidate = directory / DEFAULT_FILENAME
+    return candidate if candidate.is_file() else None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -81,8 +86,14 @@ def main(argv: list[str] | None = None) -> int:
         description="Import ohlala L0 kernel evidence into a ParetoPlanner store.",
         epilog="Exit 2 means no input file: no row is ever fabricated.",
     )
-    parser.add_argument("--jsonl", type=Path, help=f"path to {DEFAULT_FILENAME}")
-    parser.add_argument("--results", type=Path, help=f"results dir containing {DEFAULT_FILENAME}")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--jsonl", type=Path, help=f"path to {DEFAULT_FILENAME}")
+    source.add_argument(
+        "--results",
+        type=Path,
+        default=None,
+        help=f"results dir containing {DEFAULT_FILENAME} (default: this example's results/)",
+    )
     parser.add_argument(
         "--out",
         type=Path,
@@ -101,15 +112,26 @@ def main(argv: list[str] | None = None) -> int:
         print(UPSTREAM_HINT, file=sys.stderr)
         return 2
 
-    # A validate-only run still needs a store object, so give it a throwaway one
-    # inside a temporary directory rather than writing anywhere the caller did
-    # not name.
+    # Ingest into a throwaway store first. The gate runs on the records, and the
+    # caller's --out is only touched once the gate has passed: a failing row must
+    # never reach the planner's store just because a write was requested.
     with tempfile.TemporaryDirectory() as scratch:
-        store = EvidenceStore(args.out if args.out is not None else Path(scratch) / "evidence.jsonl")
-        records = import_l0_jsonl(path, store, skip_failed=args.skip_failed)
-        persisted = args.out is not None
+        staging = EvidenceStore(Path(scratch) / "staging.jsonl")
+        try:
+            records = import_l0_jsonl(path, staging, skip_failed=args.skip_failed)
+        except Exception as exc:  # schema or parity failure: report, do not traceback
+            print(f"ingest failed: {exc}", file=sys.stderr)
+            return 3
 
     gate = validate_l0_evidence_gate(records)
+
+    persisted = False
+    if gate.passed and args.out is not None:
+        out_store = EvidenceStore(args.out)
+        for record in records:
+            out_store.append(record)
+        persisted = True
+
     summary = {
         "input": str(path),
         "imported": len(records),

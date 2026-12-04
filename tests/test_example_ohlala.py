@@ -181,11 +181,11 @@ def test_failing_parity_row_blocks_ingest_but_skip_failed_drops_it(tmp_path: Pat
     assert "refusing non-passing L0 row" in strict.stderr
 
     lenient = _run("--jsonl", str(jsonl), "--skip-failed")
-    assert lenient.returncode == 2 or lenient.returncode == 1  # nothing left, gate cannot pass
+    assert lenient.returncode == 1  # nothing left, so the gate cannot pass
     assert json.loads(lenient.stdout)["imported"] == 0
 
 
-def test_g_evidence_gate_rejects_a_row_that_forgot_its_controls(tmp_path: Path):
+def test_g_evidence_gate_rejects_a_row_with_register_spills(tmp_path: Path):
     """A gate that only counts rows would pass this. It must not."""
     spilled = _row("rmsnorm")
     spilled["controls"]["ir_spill_count"] = 7
@@ -196,6 +196,37 @@ def test_g_evidence_gate_rejects_a_row_that_forgot_its_controls(tmp_path: Path):
     gate = validate_l0_evidence_gate(records)
     assert gate.passed is False
     assert "spill" in gate.detail.lower()
+
+
+def test_emitter_with_no_arguments_exits_two():
+    """The default input is this example's own results/ dir, which ships no
+    l0_evidence.jsonl — so a bare run refuses rather than fabricating one."""
+    result = _run()
+    assert result.returncode == 2
+    assert "make evidence" in result.stderr
+
+
+def test_gate_failure_does_not_write_the_out_store(tmp_path: Path):
+    """The gate runs before --out is touched: a failing row must never be
+    persisted just because a write was requested."""
+    spilled = _row("rmsnorm")
+    spilled["controls"]["ir_spill_count"] = 7
+    jsonl = _write(tmp_path, [spilled])
+    out = tmp_path / "evidence.jsonl"
+
+    result = _run("--jsonl", str(jsonl), "--out", str(out))
+    assert result.returncode == 1
+    assert "G-evidence failed" in result.stderr
+    assert not out.exists()
+
+
+def test_ingest_error_exits_three_without_a_traceback(tmp_path: Path):
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text("{not json}\n", encoding="utf-8")
+    result = _run("--jsonl", str(bad))
+    assert result.returncode == 3
+    assert "ingest failed" in result.stderr
+    assert "Traceback" not in result.stderr
 
 
 @pytest.mark.parametrize("kernel", ["rmsnorm", "flash_attn"])

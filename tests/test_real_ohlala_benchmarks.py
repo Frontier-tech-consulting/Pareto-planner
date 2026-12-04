@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -37,8 +38,14 @@ from paretoplanner.planner.ohlala_import import import_ohlala_results
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 OHLALA_RESULTS = PROJECT_ROOT / "examples" / "ohlala-kernel-example" / "results"
 # Optional: the full ohlala-v1-model source tree, only used by the reference-code
-# tests. Absent in a standalone checkout, where those tests skip.
-OHLALA_SRC = PROJECT_ROOT.parent / "kernel-engineering" / "ohlala-v1-model" / "src"
+# tests. Read from the environment so a standalone checkout can point anywhere;
+# absent, those tests skip rather than encoding a sibling-checkout assumption.
+OHLALA_SRC = Path(
+    os.environ.get(
+        "OHLALA_SRC_DIR",
+        PROJECT_ROOT.parent / "kernel-engineering" / "ohlala-v1-model" / "src",
+    )
+)
 
 pytestmark = pytest.mark.skipif(
     not OHLALA_RESULTS.exists(), reason="ohlala-v1-model results not present"
