@@ -107,7 +107,7 @@ class DeviceInfo(BaseModel):
     true and neither is inflated into the other.
     """
 
-    vendor: Literal["nvidia", "amd", "cpu", "apple", "qualcomm"]
+    vendor: Literal["nvidia", "amd", "intel", "apple", "qualcomm", "generic", "cpu"]
     name: str
     sm: int = 0
     vram_gb: float = 0.0

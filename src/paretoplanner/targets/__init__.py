@@ -34,6 +34,13 @@ from paretoplanner.targets.presets import (
     by_status,
     get,
 )
+from paretoplanner.targets.probes import (
+    PROBES,
+    ProbeResult,
+    device_info_from_probe,
+    probe_all,
+    probe_isa,
+)
 
 __all__ = [
     "ALL_BACKENDS",
@@ -51,6 +58,8 @@ __all__ = [
     "ISA",
     "ISATarget",
     "MemKind",
+    "PROBES",
+    "ProbeResult",
     "QuantId",
     "ResolutionVerdict",
     "RuntimeBackend",
@@ -60,9 +69,12 @@ __all__ = [
     "by_isa",
     "by_status",
     "check_adapter_compatibility",
+    "device_info_from_probe",
     "get",
     "get_backend",
     "get_gpu_adapter",
+    "probe_all",
+    "probe_isa",
     "resolve",
     "stack_plan_for_target",
 ]
