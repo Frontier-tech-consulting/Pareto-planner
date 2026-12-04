@@ -80,6 +80,17 @@ def test_unverified_records_are_not_admissible_to_the_modelled_frontier():
     assert any("unverified/arch_ready" in warning for warning in dossier.warnings)
 
 
+def test_modelled_pick_diffs_against_the_modelled_frontier():
+    """A modelled pick used to diff against None because the baseline search
+    only looked at measured_frontier."""
+    a = _record("a", 0.9, 0.2, 100.0, provenance="modelled", config={"max_num_seqs": 8})
+    b = _record("b", 0.9, 0.5, 50.0, provenance="modelled", config={"max_num_seqs": 64})
+    dossier = build_plan_dossier([a, b], workload_name="w", allow_modelled=True)
+    assert dossier.recommendation is not None
+    assert dossier.recommendation.record_id == "a"
+    assert dossier.config_diff["changed"] == {"max_num_seqs": {"from": 64, "to": 8}}
+
+
 def test_measured_and_modelled_frontiers_are_computed_separately():
     measured = _record("meas", 0.8, 0.5, 100.0, provenance="measured")
     modelled = _record("sim", 0.95, 0.1, 40.0, provenance="modelled")
@@ -88,7 +99,11 @@ def test_measured_and_modelled_frontiers_are_computed_separately():
     dossier = build_plan_dossier(records, workload_name="w")
     assert [p.record_id for p in dossier.measured_frontier] == ["meas"]
     assert [p.record_id for p in dossier.modelled_frontier] == ["sim"]
-    assert dossier.provenance_counts == {"measured": 1, "modelled": 1}
+    assert dossier.provenance_counts["measured"] == 1
+    assert dossier.provenance_counts["modelled"] == 1
+    # Every status is emitted, zero included, so "absent" and "zero" are distinct.
+    assert dossier.provenance_counts["vendor_claim"] == 0
+    assert dossier.provenance_counts["unverified"] == 0
     # The modelled point dominates the measured one on every axis. That must not
     # matter: they live in separate partitions and are never pooled.
     assert dossier.recommendation.record_id == "meas"

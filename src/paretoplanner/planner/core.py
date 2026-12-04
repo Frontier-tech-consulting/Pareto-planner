@@ -283,12 +283,13 @@ def recommend(
     """Pick the frontier point: cheapest latency-feasible point at acceptable quality.
 
     Preference order: satisfy constraints -> max quality per dollar within the
-    feasible set -> lowest latency as tie-break.
+    feasible set -> lowest latency -> measured strictly over modelled.
 
     ``allow_modelled=False`` (the default) restricts the pool to ``measured``
     points and returns ``None`` when none exist — the opt-in lives in the library
     so a Python consumer cannot bypass it the way a CLI flag can be forgotten.
-    On a tie between a measured and a modelled point, the measured point wins.
+    When modelled points are admitted, a measured point outranks a modelled one
+    outright, not only on an exact tie: provenance honesty beats a better score.
     """
     constraints = constraints or PlannerConstraints()
     if not allow_modelled:
@@ -328,9 +329,12 @@ def build_plan_dossier(
     """
     constraints = constraints or PlannerConstraints()
     dossier = PlanDossier(workload_name=workload_name)
-    dossier.provenance_counts = dict(
-        sorted(Counter(r.provenance.value for r in records).items())
-    )
+    # Every status is emitted, zero included, so a consumer can read a count
+    # without having to distinguish "absent" from "zero".
+    counts = Counter(r.provenance.value for r in records)
+    dossier.provenance_counts = {
+        status.value: counts.get(status.value, 0) for status in EvidenceStatus
+    }
     dossier.excluded = excluded_records(records)
 
     eligible = [r for r in records if r.id not in dossier.excluded]
@@ -393,11 +397,17 @@ def build_plan_dossier(
     dossier.recommendation = chosen
     if chosen is not None:
         by_id = {r.id: r for r in records}
-        # Baseline for the diff: the best measured point that is NOT the
-        # recommendation. Using frontier[0] made the diff vacuous whenever the
-        # cheapest measured point was also the pick — "from X to X" is not a diff.
+        # Baseline for the diff: the next point on the frontier the pick came
+        # from. Using frontier[0] made the diff vacuous whenever the cheapest
+        # point was also the pick — "from X to X" is not a diff — and searching
+        # only measured_frontier left every modelled pick diffing against None.
+        same_frontier = (
+            dossier.measured_frontier
+            if chosen.provenance == EvidenceStatus.MEASURED.value
+            else dossier.modelled_frontier
+        )
         baseline = next(
-            (p for p in dossier.measured_frontier if p.record_id != chosen.record_id),
+            (p for p in same_frontier if p.record_id != chosen.record_id),
             None,
         )
         dossier.config_diff = config_diff(by_id, chosen, baseline)
