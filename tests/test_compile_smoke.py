@@ -42,6 +42,7 @@ def _fake_torch(*, hip: bool = False, cuda_available: bool = True, compile_raise
     fake.__version__ = "2.6.0-fake"
     fake.cuda = types.SimpleNamespace(is_available=lambda: cuda_available)
     fake.zeros = lambda *a, **k: object()
+    fake.jit = types.SimpleNamespace(trace=lambda module, example: module)
 
     def _compile(module):  # noqa: ANN001, ANN202
         if compile_raises:
@@ -150,3 +151,73 @@ def test_json_output_shape(no_torch, no_tokens, capsys):
     data = json.loads(capsys.readouterr().out)
     assert data["compile"][0]["target"] == "qualcomm"
     assert data["compile"][0]["status"] == "skipped"
+
+
+# --- Qualcomm AI Hub: an authenticated fake SDK, no network -----------------
+
+
+class _FakeJob:
+    def __init__(self, job_id: str, *, success: bool, target):  # noqa: ANN001
+        self.job_id = job_id
+        self._success = success
+        self._target = target
+
+    def wait(self):
+        return types.SimpleNamespace(success=self._success)
+
+    def get_target_model(self):  # noqa: ANN201
+        return self._target
+
+
+def _fake_qai_hub(*, success: bool = True, target: object = "target-model"):
+    state: dict[str, object] = {}
+
+    class _Client:
+        def __init__(self, config):  # noqa: ANN001
+            self.config = config
+            self.submissions: list[dict[str, str]] = []
+            state["config"] = config
+
+        def submit_compile_job(self, *, model, device, name, input_specs, options):  # noqa: ANN001, ANN201
+            self.submissions.append({"device": device.name, "options": options})
+            return _FakeJob(f"job-{len(self.submissions)}", success=success, target=target)
+
+    ns = types.SimpleNamespace()
+    ns.ClientConfig = lambda api_token: types.SimpleNamespace(api_token=api_token)  # noqa: E731
+    ns.Client = _Client
+    ns.Device = lambda name: types.SimpleNamespace(name=name)  # noqa: E731
+    ns.state = state
+    return ns
+
+
+def _qualcomm_env(monkeypatch, fake) -> None:  # noqa: ANN001
+    monkeypatch.setenv("QAI_HUB_API_TOKEN", "test-token")
+    monkeypatch.setattr(compile_smoke, "_import_qai_hub", lambda: fake)
+    monkeypatch.setattr(compile_smoke, "_import_torch", lambda: _fake_torch())
+
+
+def test_qualcomm_compiles_across_the_device_families(monkeypatch):
+    fake = _fake_qai_hub()
+    _qualcomm_env(monkeypatch, fake)
+    result = compile_smoke.compile_qualcomm()
+    assert result["status"] == "compiled"
+    assert [job["device"] for job in result["jobs"]] == list(compile_smoke.QAI_HUB_DEVICES)
+
+
+def test_qualcomm_passes_the_resolved_token_to_the_client(monkeypatch):
+    fake = _fake_qai_hub()
+    _qualcomm_env(monkeypatch, fake)
+    compile_smoke.compile_qualcomm()
+    assert fake.state["config"].api_token == "test-token"
+
+
+def test_qualcomm_a_failed_job_is_an_error(monkeypatch):
+    fake = _fake_qai_hub(success=False)
+    _qualcomm_env(monkeypatch, fake)
+    assert compile_smoke.compile_qualcomm()["status"] == "error"
+
+
+def test_qualcomm_a_missing_target_model_is_an_error(monkeypatch):
+    fake = _fake_qai_hub(target=None)
+    _qualcomm_env(monkeypatch, fake)
+    assert compile_smoke.compile_qualcomm()["status"] == "error"
