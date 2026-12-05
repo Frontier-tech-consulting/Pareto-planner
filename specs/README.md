@@ -1,0 +1,67 @@
+# Spec ladder
+
+The specs in this folder are the source of truth for *what* each layer of ParetoPlanner must do and
+*how* we know it is done. This index is the map: one row per spec, its layer, its status, its gate
+count, and the path to the decision log that records every review finding and its triage.
+
+An index row is not a summary of the spec. Read the row to find the spec, then read the spec.
+
+## Status vocabulary
+
+Exactly one of these values appears in the `Status` column. Each has a mechanical test:
+
+| Status | Test |
+|---|---|
+| `IMPLEMENTED` | a `SPEC.md` exists and **every** row of its gate table carries an explicit ✅ |
+| `IMPLEMENTED (core)` | every current gate is ✅; the spec names the scope it defers to a later spec |
+| `IN PROGRESS` | a `SPEC.md` exists but at least one gate is not yet ✅ |
+| `ROADMAP` | no `SPEC.md` exists yet; the roadmap row states what is explicitly not built |
+
+A spec may not be marked `IMPLEMENTED` (or `IMPLEMENTED (core)`) while any of its gates is red.
+`tools/check_spec_index.py` enforces this in CI.
+
+## Gates and tickets
+
+A spec's gate table is its **decision gates** — the acceptance criteria a change must satisfy. The
+`Gates` column states the count as `passing/total ✅` for an implemented spec, or `N gates` for one
+still in progress; the checker compares it with the gate table so the count cannot drift.
+
+The delivering ticket is named in the spec's `DECISIONS.md` entries and in the `Gating review` column.
+A ticket is not done until its subtasks are ticked with real output **and** the gates it touches are
+green: the checker owns the gate side, the ticket's acceptance list is the human side.
+
+## Live specs
+
+| # | Spec | Layer | Wave | Status | Gates | Decision log | Gating review |
+|---|---|---|---|---|---|---|---|
+| 00 | [00-core](00-core/SPEC.md) | cross-cutting | W1 | IMPLEMENTED | 5/5 ✅ | [DECISIONS](00-core/DECISIONS.md) | plan v1 triage — gemini-4-neon, 2026-12-01, 21 findings |
+| 01 | [01-triton-kernel-optimizer](01-triton-kernel-optimizer/SPEC.md) | L0 | W1 | IN PROGRESS | 4 gates | [DECISIONS](01-triton-kernel-optimizer/DECISIONS.md) | gemini-4-hydrogen, 2026-12-02, 18 findings |
+| 02 | [02-zml-llmd-benchmark](02-zml-llmd-benchmark/SPEC.md) | L0–L3 | W1 | IN PROGRESS | 12 gates | [DECISIONS](02-zml-llmd-benchmark/DECISIONS.md) | gemini-4-neon, 2026-12-02, 21 findings (GLM-5.4 waived) |
+| 03 | [03-edge-sdk-layer](03-edge-sdk-layer/SPEC.md) | L4 | W1 | IMPLEMENTED (core) | 15/15 ✅ | [DECISIONS](03-edge-sdk-layer/DECISIONS.md) | gemini-4-neon edge review, 2026-12-02, 21 findings — triage in [00-core/DECISIONS.md](00-core/DECISIONS.md) and [SPEC §8a](03-edge-sdk-layer/SPEC.md) |
+
+Review artifacts under `docs/reviews/` were removed in the v0.1 cleanup, so the `Gating review` column
+names the review (model, date, findings) and the triage itself lives in the linked `DECISIONS.md`.
+
+## Roadmap
+
+Roadmap rows have no `SPEC.md` yet. Each states what is explicitly **not** built.
+
+| # | Working name | Layer | Status | Explicitly not built |
+|---|---|---|---|---|
+| 04 | Grammar decoding | L1 | ROADMAP | Explicitly not built: constrained / grammar decoding (XGrammar, Outlines) |
+| 05 | MoE kernels | L0 | ROADMAP | Explicitly not built: MoE GEMMs and flash-attention backward (Wave 3) |
+| 06 | Quantisation & calibration | L1 | ROADMAP | Explicitly not built: llm-compressor / GPTQ / AWQ quantisation and calibration |
+| 07 | TBD (reserved) | — | ROADMAP | Explicitly not built: scope to be decided with the inference / training integration |
+| 08 | Kubernetes + KEDA / llm-d | L2–L3 | ROADMAP | Explicitly not built: K8s execution plane, KEDA autoscaling, llm-d routing, Terraform |
+| 09 | TBD (reserved) | — | ROADMAP | Explicitly not built: scope to be decided with the inference / training integration |
+| 10 | TBD (reserved) | — | ROADMAP | Explicitly not built: scope to be decided with the inference / training integration |
+| 11 | Edge fallback / on-device | L4 | ROADMAP | Explicitly not built: on-device app deployment and non-LiteRT edge runtimes (MLX, llama.cpp, ONNX Runtime, WebGPU) |
+
+## How to read a spec
+
+1. Read the **header** — layer, wave, status.
+2. Read the **gate table** — the gates are the acceptance criteria; a green spec has every one ✅.
+3. Read the **decision log** — every review finding and its triage, append-only.
+
+A spec does not close with an untriaged review finding. That rule lives in
+[`CONTRIBUTING.md`](../CONTRIBUTING.md).

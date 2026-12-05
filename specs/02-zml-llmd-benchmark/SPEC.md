@@ -1,7 +1,7 @@
 # Spec 02 — ZML / LLMD Cross-ISA Benchmark & Heterogeneous Cluster Allocation
 
 **Layer:** L0–L3 (compile → runtime → serving → allocation) · **Wave:** W1
-**Status:** SPEC — no code written against this spec yet
+**Status:** IN PROGRESS (SPEC — no code written against this spec yet)
 **Upstream verified:** `github.com/zml/zml` (Apache-2.0) · `zml.ai/posts/llmd/` · `zml.ai/llmd/` ·
 `docs/learn/concepts.md` · `docs/tutorials/getting_started.md` · `docs/howtos/deploy_on_server.md` ·
 `examples/llm/README.md` · `github.com/llm-d/llm-d` · `slurm.schedmd.com/heterogeneous_jobs.html` · `slurm.schedmd.com/gres.html`

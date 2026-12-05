@@ -1,7 +1,7 @@
 # Spec 01 — Custom Triton Kernel Optimizer (EGM loop edition)
 
 **Layer:** L0 (silicon kernels) · **Wave:** W1 (starts immediately, owner decision)
-**Status:** SPEC (amended 2026-12-02 after `gemini-4-hydrogen` review — implementation-ready)
+**Status:** IN PROGRESS (SPEC amended 2026-12-02 after `gemini-4-hydrogen` review — implementation-ready)
 **Home repo:** `kernel-engineering/ohlala-v1-model/` (kernels, gates, infra stay there)
 **Framework linkage:** emits `paretoplanner.evidence.EvidenceRecord` rows (`scope="kernel_l0"`, schema 0.2/0.3) via the planner-owned L0 importer; the spec's EGM loop is the reference implementation for the `triton-kernel-optimizer` skill.
 

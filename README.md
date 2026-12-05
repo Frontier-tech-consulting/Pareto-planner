@@ -190,18 +190,20 @@ The physics the simulator enforces, each with a test:
 | **S5** | IC7 guardrail skills, L0/ISA design review, full spec index | ⬜ planned |
 | **S6** | GitHub Pages benchmark showcase, `v0.1.0` tag | ⬜ planned |
 
-`specs/` holds the spec ladder (`00-core` … `03-edge-sdk-layer`, with 04–11 as roadmap entries).
-Each spec carries an append-only `DECISIONS.md`; no spec closes with an untriaged review finding.
+`specs/` holds the spec ladder; [`specs/README.md`](specs/README.md) is the index. Contribution rules,
+including what it means for a spec to be done, live in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ### CI gates
 
 | Job | What it proves |
 |---|---|
-| `lint` | `ruff check` across `src`, `tests`, `tools` |
-| `test` | Offline suite on Python 3.11/3.12/3.13, both with and without the `edge` extra |
-| `g-honesty` | Every emitted number is labelled, sourced, and rerun-stable |
+| `static` | `ruff` clean; the ladder index matches the specs; every number is labelled, sourced, rerun-stable |
+| `test` | Offline suite on Python 3.12 / 3.13 with `edge`, and 3.11 bare (graceful degradation) |
 | `wheel` | The wheel installs with **no** extras and all optional integrations degrade cleanly |
+| `compile` (opt-in) | Compile smoke across CUDA / ROCm / Qualcomm AI Hub; a skip is reported, never a pass |
 | `release` (on tag) | Tag equals package version, gates pass, artifacts published |
+
+See [`docs/ci.md`](docs/ci.md) for the spec-feature → check map and the merge-evidence format.
 
 ---
 

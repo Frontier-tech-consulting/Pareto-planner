@@ -24,7 +24,11 @@ uv sync --extra dev --extra edge
 uv run pytest -q                    # offline: no GPU, no network, under 5 s
 uv run ruff check src tests tools
 uv run python tools/check_provenance_honesty.py
+uv run python tools/check_spec_index.py
 ```
+
+The spec-feature → check map, the compile matrix, and the merge-evidence format are in
+[`docs/ci.md`](docs/ci.md).
 
 Live-silicon tests are opt-in and never run by default:
 
@@ -62,6 +66,8 @@ chore(ci): pin uv to 0.9.13
 
 A spec or feature closes only when its acceptance gates are green **and** every review finding is
 triaged in that spec's `DECISIONS.md` as `ACCEPT`, `REJECT`, or `DEFER` with a reason.
+[`specs/README.md`](specs/README.md) is the index of specs, their gates, their status, and their
+decision logs; `tools/check_spec_index.py` enforces the index in CI.
 
 ## Commit message structure
 

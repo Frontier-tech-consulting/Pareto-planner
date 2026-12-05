@@ -1,0 +1,64 @@
+name: Compile matrix
+
+# The expensive, platform-bound layer. It does not run on every pull request:
+# compilation needs a GPU runner or a provider token, and SpecDD says expensive
+# checks belong on riskier changes, not the fast path.
+#
+#   * `workflow_dispatch`  — run it by hand
+#   * schedule             — a weekly canary so a toolchain break is noticed
+#   * PR label `run-compile` — run it for one pull request on demand
+#
+# Each target reports `compiled` or `skipped (reason)`. A skip never claims a
+# compile. Set `require: "true"` for a target once its environment exists, and a
+# skip then fails the job.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 1" # Mondays, 03:00 UTC
+  pull_request:
+    types: [labeled]
+
+concurrency:
+  group: compile-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.9.13"
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  compile:
+    name: Compile ${{ matrix.target }}
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-compile'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: cuda
+            require: "false" # set "true" on a CUDA runner with a CUDA torch build
+          - target: rocm
+            require: "false" # optional: no ROCm runner configured yet
+          - target: qualcomm
+            require: "false" # set "true" once QAI_HUB_API_TOKEN is set
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - name: Sync the compile toolchains (CPU torch + the edge SDKs)
+        run: |
+          uv sync --extra dev --extra edge
+          uv pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Compile smoke (${{ matrix.target }})
+        env:
+          QAI_HUB_API_TOKEN: ${{ secrets.QAI_HUB_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          args="--target ${{ matrix.target }} --json"
+          if [ "${{ matrix.require }}" = "true" ]; then
+            args="$args --require ${{ matrix.target }}"
+          fi
+          uv run python tools/compile_smoke.py $args
