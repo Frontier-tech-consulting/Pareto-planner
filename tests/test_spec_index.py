@@ -27,7 +27,10 @@ def _fixture(
     status: str = "IMPLEMENTED",
     header_status: str | None = None,
     gate_marker: str = "✅",
-    deferral: bool = True,
+    gate_rows: int = 1,
+    deferral_heading: bool = True,
+    deferral_prose: bool = False,
+    gates_cell: str = "1/1",
     roadmap_note: str = "Explicitly not built: nothing yet",
     roadmap_status: str = "ROADMAP",
     dirs: tuple[str, ...] = ("00-a",),
@@ -38,17 +41,19 @@ def _fixture(
     specs.mkdir()
     for name in dirs:
         (specs / name).mkdir()
-        scope = "## 5. Out of scope\n\n- later\n" if deferral else ""
+        heading = "## 5. Out of scope\n\n- later\n" if deferral_heading else ""
+        prose = "Some deferred work is mentioned in a sentence.\n" if deferral_prose else ""
+        rows = "\n".join(f"| `G-{i}` | it holds | {gate_marker} |" for i in range(gate_rows))
         (specs / name / "SPEC.md").write_text(
-            f"# Spec\n\n**Status:** {header_status or status}\n\n"
+            f"# Spec\n\n**Status:** {header_status or status}\n\n{prose}\n"
             "## 4. Acceptance gates\n\n"
             "| Gate | Threshold | Status |\n|---|---|---|\n"
-            f"| `G-x` | it holds | {gate_marker} |\n\n{scope}"
+            f"{rows}\n\n{heading}"
         )
         (specs / name / "DECISIONS.md").write_text("# DECISIONS\n")
     listed = index_dirs if index_dirs is not None else dirs
     live_rows = "\n".join(
-        f"| 0{i} | [{d}]({d}/SPEC.md) | L0 | W1 | {status} | 1/1 | "
+        f"| 0{i} | [{d}]({d}/SPEC.md) | L0 | W1 | {status} | {gates_cell} | "
         f"[DECISIONS]({decision_link or f'{d}/DECISIONS.md'}) | review |"
         for i, d in enumerate(listed)
     )
@@ -96,6 +101,13 @@ def test_roadmap_status_in_the_live_table_is_flagged(tmp_path):
     assert any("not a live-specs status" in v for v in check_spec_index.check(specs))
 
 
+def test_a_spec_link_that_is_not_its_spec_md_is_flagged(tmp_path):
+    specs = _fixture(tmp_path)
+    readme = (specs / "README.md").read_text().replace("[00-a](00-a/SPEC.md)", "[00-a](00-a/DECISIONS.md)")
+    (specs / "README.md").write_text(readme)
+    assert any("must be 00-a/SPEC.md" in v for v in check_spec_index.check(specs))
+
+
 def test_implemented_with_a_red_gate_is_flagged(tmp_path):
     assert any("is not green" in v for v in check_spec_index.check(_fixture(tmp_path, gate_marker="❌")))
 
@@ -108,17 +120,27 @@ def test_a_red_gate_masquerading_with_a_check_is_flagged(tmp_path):
 def test_implemented_without_a_gate_table_is_flagged(tmp_path):
     specs = _fixture(tmp_path)
     (specs / "00-a" / "SPEC.md").write_text("# Spec\n\n**Status:** IMPLEMENTED\n\nNo gates here.\n")
-    assert any("no gate table" in v for v in check_spec_index.check(specs))
+    assert any("no acceptance-gate table" in v for v in check_spec_index.check(specs))
 
 
-def test_implemented_header_status_mismatch_is_flagged(tmp_path):
-    specs = _fixture(tmp_path, status="IMPLEMENTED", header_status="IN PROGRESS")
+def test_a_header_status_mismatch_is_flagged_for_every_live_row(tmp_path):
+    specs = _fixture(tmp_path, status="IN PROGRESS", header_status="SPEC")
     assert any("header status" in v for v in check_spec_index.check(specs))
 
 
-def test_implemented_core_without_deferred_scope_is_flagged(tmp_path):
-    specs = _fixture(tmp_path, status="IMPLEMENTED (core)", deferral=False)
+def test_implemented_core_without_a_deferral_heading_is_flagged(tmp_path):
+    specs = _fixture(tmp_path, status="IMPLEMENTED (core)", deferral_heading=False)
     assert any("no deferred scope" in v for v in check_spec_index.check(specs))
+
+
+def test_deferral_prose_without_a_heading_does_not_satisfy_the_rule(tmp_path):
+    specs = _fixture(tmp_path, status="IMPLEMENTED (core)", deferral_heading=False, deferral_prose=True)
+    assert any("no deferred scope" in v for v in check_spec_index.check(specs))
+
+
+def test_a_gates_count_that_disagrees_with_the_table_is_flagged(tmp_path):
+    specs = _fixture(tmp_path, gate_rows=2, gates_cell="1/1")
+    assert any("Gates cell says 1" in v for v in check_spec_index.check(specs))
 
 
 def test_a_roadmap_row_without_a_not_built_note_is_flagged(tmp_path):
@@ -138,6 +160,12 @@ def test_a_broken_decision_log_link_is_flagged(tmp_path):
 
 def test_a_decision_log_link_outside_the_spec_dir_is_flagged(tmp_path):
     specs = _fixture(tmp_path, decision_link="elsewhere/DECISIONS.md")
+    assert any("outside its own directory" in v for v in check_spec_index.check(specs))
+
+
+def test_a_decision_log_link_using_parent_traversal_is_flagged(tmp_path):
+    traversal = "00-a/.." + "/elsewhere/DECISIONS.md"  # noqa: the traversal is the input under test
+    specs = _fixture(tmp_path, decision_link=traversal)
     assert any("outside its own directory" in v for v in check_spec_index.check(specs))
 
 

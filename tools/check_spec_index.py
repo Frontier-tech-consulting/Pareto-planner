@@ -8,17 +8,17 @@ Checks
 ------
 1. Every directory under ``specs/`` appears exactly once in the live-specs table,
    and every directory the table names exists.
-2. The live-specs table uses only ``IMPLEMENTED`` / ``IMPLEMENTED (core)`` /
-   ``IN PROGRESS``; the roadmap table uses only ``ROADMAP``.
-3. A spec marked ``IMPLEMENTED`` / ``IMPLEMENTED (core)`` has a gate table with a
-   ``Status`` column, at least one gate, and every gate row exactly green. A
-   ``SPEC.md``'s header status agrees with its index row.
-4. ``IMPLEMENTED (core)`` names what it defers (an out-of-scope / non-goals /
-   deferred heading).
-5. Every live spec's decision-log link resolves under its own directory, and the
-   ``Gates`` count matches the number of gate rows.
-6. Every roadmap row states what is explicitly not built, and ids are unique
-   across both tables.
+2. Each live row links its own ``<dir>/SPEC.md``; each roadmap row uses the
+   ``ROADMAP`` status and states what is explicitly not built.
+3. The live-specs status is one of ``IMPLEMENTED`` / ``IMPLEMENTED (core)`` /
+   ``IN PROGRESS``, and the ``SPEC.md`` header status agrees with the index row.
+4. Every live spec has a gate table with at least one gate; the ``Gates`` cell
+   count matches the table.
+5. An ``IMPLEMENTED`` / ``IMPLEMENTED (core)`` spec's gate table has a ``Status``
+   column and every gate is green; ``IMPLEMENTED (core)`` names a deferred scope
+   in a heading.
+6. Every live spec's decision-log link resolves inside its own directory, and ids
+   are unique across both tables.
 
 Usage::
 
@@ -39,7 +39,8 @@ ROADMAP_STATUS = "ROADMAP"
 IMPLEMENTED_PREFIX = "IMPLEMENTED"
 GREEN = "✅"
 NOT_BUILT = "Explicitly not built:"
-_DEFERRAL = re.compile(r"out of scope|non-goals|deferred", re.IGNORECASE)
+_DEFERRAL = re.compile(r"^#{1,6}\s+.*(out of scope|non-goals|deferred)", re.IGNORECASE | re.MULTILINE)
+_STATUS_TOKEN = re.compile(r"^(IMPLEMENTED \(core\)|IMPLEMENTED|IN PROGRESS|ROADMAP)(?=[\s—(]|$)")
 _HEADER_STATUS = re.compile(r"\*\*Status:\*\*\s*(.+)")
 _COUNT = re.compile(r"(\d+)")
 _LINK = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
@@ -80,15 +81,15 @@ def _table_under_heading(text: str, heading: str) -> list[list[str]] | None:
     return rows or None
 
 
-def _gate_table(spec_text: str) -> list[list[str]] | None:
-    """The acceptance-gate table: a table whose header has exactly the columns
-    ``Gate`` and ``Status``. Exact header cells, so a table headed ``Aggregate``
-    or ``Delegate`` cannot masquerade as the gate table."""
+def _gate_table(spec_text: str, *, require_status: bool) -> list[list[str]] | None:
+    """The acceptance-gate table: a table whose header has exactly the column
+    ``Gate`` (and ``Status`` when required). Exact header cells, so a table headed
+    ``Aggregate`` or ``Delegate`` cannot masquerade as the gate table."""
     for table in _all_tables(spec_text):
         if not table:
             continue
         header = [h.lower() for h in table[0]]
-        if "gate" in header and "status" in header and len(table) >= 2:
+        if "gate" in header and (not require_status or "status" in header):
             return table
     return None
 
@@ -105,7 +106,17 @@ def _link_target(cell: str) -> str | None:
     return match.group(1) if match else None
 
 
-def _columns(header: list[str], required: tuple[str, ...], label: str, violations: list[str]) -> dict[str, int] | None:
+def _header_status(spec_text: str) -> str | None:
+    match = _HEADER_STATUS.search(spec_text)
+    if not match:
+        return None
+    token = _STATUS_TOKEN.match(match.group(1).strip())
+    return token.group(1) if token else match.group(1).strip()
+
+
+def _columns(
+    header: list[str], required: tuple[str, ...], label: str, violations: list[str]
+) -> dict[str, int] | None:
     lower = [h.lower() for h in header]
     index: dict[str, int] = {}
     for name in required:
@@ -114,6 +125,14 @@ def _columns(header: list[str], required: tuple[str, ...], label: str, violation
         else:
             index[name] = lower.index(name)
     return index if len(index) == len(required) else None
+
+
+def _inside(child: Path, parent: Path) -> bool:
+    try:
+        child.resolve().relative_to(parent.resolve())
+    except ValueError:
+        return False
+    return True
 
 
 def check(specs_dir: Path) -> list[str]:
@@ -135,7 +154,9 @@ def check(specs_dir: Path) -> list[str]:
         violations.append("the index has no '## Roadmap' table")
         roadmap_cols = None
     else:
-        roadmap_cols = _columns(roadmap[0], ("#", "status", "explicitly not built"), "roadmap", violations)
+        roadmap_cols = _columns(
+            roadmap[0], ("#", "status", "explicitly not built"), "roadmap", violations
+        )
     if violations:
         return violations
 
@@ -157,40 +178,45 @@ def check(specs_dir: Path) -> list[str]:
 
         if status not in LIVE_STATUSES:
             violations.append(f"{spec_dir}: status {status!r} is not a live-specs status")
+        if target != f"{spec_dir}/SPEC.md":
+            violations.append(f"{spec_dir}: spec link must be {spec_dir}/SPEC.md, got {target!r}")
+            continue
         spec_md = specs_dir / target
         if not spec_md.is_file():
             violations.append(f"{spec_dir}: spec link does not resolve: {target}")
             continue
 
         spec_text = spec_md.read_text(encoding="utf-8")
-        gate_rows = 0
-        if status.startswith(IMPLEMENTED_PREFIX):
-            header_match = _HEADER_STATUS.search(spec_text)
-            header_status = header_match.group(1).split("—")[0].strip() if header_match else ""
-            if header_status != status:
-                violations.append(
-                    f"{spec_dir}: SPEC.md header status {header_status!r} != index status {status!r}"
-                )
-            table = _gate_table(spec_text)
-            if not table:
-                violations.append(f"{spec_dir}: marked {status!r} but has no gate table with a Status column")
-            else:
-                gate_rows = len(table) - 1
-                status_col = next(i for i, h in enumerate(table[0]) if h.lower() == "status")
-                for gate_row in table[1:]:
-                    cell = gate_row[status_col] if len(gate_row) > status_col else ""
-                    if not _is_green(cell):
-                        violations.append(
-                            f"{spec_dir}: gate {gate_row[0]!r} is not green ({cell!r}) while status is {status!r}"
-                        )
-                if status == "IMPLEMENTED (core)" and not _DEFERRAL.search(spec_text):
-                    violations.append(f"{spec_dir}: IMPLEMENTED (core) but names no deferred scope")
-        else:
-            table = _gate_table(spec_text)
-            gate_rows = len(table) - 1 if table else 0
+        header_status = _header_status(spec_text)
+        if header_status != status:
+            violations.append(
+                f"{spec_dir}: SPEC.md header status {header_status!r} != index status {status!r}"
+            )
+
+        implemented = status.startswith(IMPLEMENTED_PREFIX)
+        table = _gate_table(spec_text, require_status=implemented)
+        if not table:
+            need = " with a Status column" if implemented else ""
+            violations.append(f"{spec_dir}: no acceptance-gate table{need}")
+            continue
+        gate_rows = len(table) - 1
+        if gate_rows < 1:
+            violations.append(f"{spec_dir}: acceptance-gate table has no gates")
+        if implemented:
+            status_col = next(i for i, h in enumerate(table[0]) if h.lower() == "status")
+            for gate_row in table[1:]:
+                cell = gate_row[status_col] if len(gate_row) > status_col else ""
+                if not _is_green(cell):
+                    violations.append(
+                        f"{spec_dir}: gate {gate_row[0]!r} is not green ({cell!r}) while status is {status!r}"
+                    )
+            if status == "IMPLEMENTED (core)" and not _DEFERRAL.search(spec_text):
+                violations.append(f"{spec_dir}: IMPLEMENTED (core) but names no deferred scope")
 
         declared = _COUNT.search(row[live_cols["gates"]])
-        if declared and gate_rows and int(declared.group(1)) != gate_rows:
+        if not declared:
+            violations.append(f"{spec_dir}: Gates cell has no count: {row[live_cols['gates']]!r}")
+        elif int(declared.group(1)) != gate_rows:
             violations.append(
                 f"{spec_dir}: Gates cell says {declared.group(1)} but the gate table has {gate_rows} rows"
             )
@@ -198,7 +224,7 @@ def check(specs_dir: Path) -> list[str]:
         decision_target = _link_target(row[live_cols["decision log"]])
         if decision_target is None:
             violations.append(f"{spec_dir}: decision-log cell has no link")
-        elif not decision_target.startswith(spec_dir + "/"):
+        elif not _inside(specs_dir / decision_target, specs_dir / spec_dir):
             violations.append(f"{spec_dir}: decision-log link is outside its own directory: {decision_target}")
         elif not (specs_dir / decision_target).is_file():
             violations.append(f"{spec_dir}: decision-log link does not resolve: {decision_target}")
@@ -213,7 +239,9 @@ def check(specs_dir: Path) -> list[str]:
                 violations.append(f"roadmap row {row[roadmap_cols['#']]!r} status must be {ROADMAP_STATUS!r}")
             note = row[roadmap_cols["explicitly not built"]]
             if NOT_BUILT not in note or not note.split(NOT_BUILT, 1)[1].strip():
-                violations.append(f"roadmap row {row[roadmap_cols['#']]!r} does not state what is explicitly not built")
+                violations.append(
+                    f"roadmap row {row[roadmap_cols['#']]!r} does not state what is explicitly not built"
+                )
 
     actual_dirs = sorted(p.name for p in specs_dir.iterdir() if p.is_dir())
     if sorted(indexed_dirs) != actual_dirs:
