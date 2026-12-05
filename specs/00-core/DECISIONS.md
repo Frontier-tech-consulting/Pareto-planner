@@ -227,3 +227,27 @@ migration is needed — the ohlala importer is unaffected because it parses real
 measured tables, not Qualcomm profiles.
 
 **Suite:** 149 passed, 5 skipped (87 edge-related); `ruff` clean.
+
+---
+
+## 2026-12-05 — Retire the temporary review tooling
+
+**Context.** The repo carried the review/consultation scaffolding used to
+evaluate the codebase: `tools/gemini_review.py`, `tools/glm_review.py`,
+`tools/gemini_code_review.py`, `tools/edge_design_consult.py`, `docs/reviews/`,
+and `docs/REVIEW_CHECKLIST.md`. None is imported by the framework, by a gate, or
+by a test. Ticket #23.
+
+| Decision | Rationale | Rejected alternative |
+|---|---|---|
+| **Delete the review/consultation scripts and their artifacts** | They are process output, not product surface; the first design rule is *measured or labelled*, and a review artifact is neither. Keeping them invites treating review prose as code and adds ~2.4k lines of dead weight | Keeping them behind a documented extra |
+| **Remove the `review` extra** (`google-auth`, `requests`) | Its only consumer was the deleted tooling; an extra with no consumer is a dependency the framework pays for but never uses | Leaving it declared "in case" |
+| **Declare `probe-cloud = ["requests>=2.32"]`** | `tools/probe_fireworks.py` imports `requests` at module load. With `review` gone, that import had no declared owner and would rely on an unrelated package installing `requests` transitively | Relying on `[modal]`'s transitive `requests`, or a stdlib rewrite of the probe |
+| **Regenerate `uv.lock`** | CI uses `uv sync --frozen`; a stale lock still declared the retired extra and its deps (`cryptography`, `google-auth`, `pyasn1*`), so frozen and non-frozen installs disagreed | Hand-editing the lock |
+| **Leave `specs/**/DECISIONS.md` records intact** | They are append-only history; the removed tools are named there as provenance for past decisions, not as live code | Scrubbing historical references |
+
+**Rejected exception considered and dropped:** keeping `gemini_code_review.py`
+(the diff-review tool) as a "useful" carve-out. It is the same category as the
+rest — a one-off reviewer — so it is removed too.
+
+**Suite:** 222 passed, 14 skipped; `ruff` clean; `G-honesty` pass; `uv lock --check` clean.

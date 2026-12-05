@@ -9,11 +9,14 @@ build/
 dossiers/
 results/
 
-# Secrets: .env holds live API keys (ZAI_API_KEY, GEMINI_API_KEY). Only the
-# example file is committed.
+# Secrets: .env holds live provider keys (e.g. FIREWORKS_API_KEY,
+# QAI_HUB_API_TOKEN). Only the example file is committed.
 .env
 .env.*
 !.env.example
+
+# macOS
+.DS_Store
 
 **/node_modules/
 ../quickscale-presentation-preparation/**

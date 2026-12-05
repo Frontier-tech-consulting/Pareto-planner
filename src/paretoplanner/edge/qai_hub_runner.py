@@ -65,8 +65,11 @@ def load_qai_hub_token(env_path: Path | None = None) -> str | None:
             if not line or line.startswith("#") or "=" not in line:
                 continue
             k, v = line.split("=", 1)
-            if k.strip() in ("QAI_HUB_API_TOKEN", "QUALCOMM_API_KEY"):
-                return v.strip().strip('"').strip("'")
+            value = v.strip().strip('"').strip("'")
+            # A key with an empty value is declared-but-unset, not a token: skip
+            # it so the alias below it can resolve instead of returning "".
+            if k.strip() in ("QAI_HUB_API_TOKEN", "QUALCOMM_API_KEY") and value:
+                return value
     return None
 
 

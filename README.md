@@ -83,7 +83,8 @@ uv sync --extra dev --extra edge
 | `edge` | `litert-lm-api`, `qai-hub` | LiteRT-LM sessions and Qualcomm Workbench profiling |
 | `plot` | `matplotlib` | SVG/PNG Pareto charts |
 | `modal` | `modal` | serverless GPU benchmarks |
-| `review` | `google-auth`, `requests` | the Vertex AI review gate |
+| `probe-cloud` | `requests` | the Fireworks serverless cloud-API probe |
+| `probe-nvidia` / `probe-amd` / `probe-intel` / `probe-apple` / `probe-vulkan` | the matching device SDK | live ISA probes on that platform |
 | `cpu-torch` | `torch` (CPU) | running the reference kernels in tests |
 
 ---
@@ -217,7 +218,7 @@ Each spec carries an append-only `DECISIONS.md`; no spec closes with an untriage
 
 ## Contributing
 
-Read `specs/README.md` for the spec ladder, `docs/REVIEW_CHECKLIST.md` for the review gate, and open
+Read `specs/README.md` for the spec ladder and open
 an issue before a large change so the design lands before the diff does. Conventional Commits
 (`feat(scope):`, `fix(scope):`, `chore(scope):`) are required — the release workflow parses them.
 

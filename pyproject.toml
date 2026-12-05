@@ -26,12 +26,6 @@ plot = [
 modal = [
     "modal>=1.6,<2",
 ]
-# tools/gemini_review.py: Vertex AI review gate via ADC. Deliberately not
-# google-cloud-aiplatform -- one REST call needs one auth library.
-review = [
-    "google-auth>=2.30",
-    "requests>=2.32",
-]
 # Edge SDKs. Pinned to the versions whose APIs this package was verified against:
 # litert_lm.Backend is a class hierarchy with get_name(), and qai_hub's
 # ComputeUnit comes from its protobuf descriptor. Both were probed, not assumed.
@@ -60,6 +54,9 @@ probe-amd = ["pyrsmi>=0.1"]
 probe-intel = ["dpctl>=0.17"]
 probe-apple = ["mlx>=0.2"]
 probe-vulkan = ["wgpu>=0.15"]
+# Cloud-API probe (tools/probe_fireworks.py): a plain HTTPS client, not a local
+# device SDK, so it is declared separately from the silicon probes above.
+probe-cloud = ["requests>=2.32"]
 
 [project.scripts]
 paretoplanner = "paretoplanner.planner.cli:main"
