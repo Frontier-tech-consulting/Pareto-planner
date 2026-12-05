@@ -75,6 +75,19 @@ jobs:
       - name: Every number must be labelled (measured | vendor_claim | modelled)
         run: uv run python tools/check_provenance_honesty.py
 
+  spec-index:
+    name: Spec-index gate (ladder consistency)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - run: uv sync --extra dev
+      - name: The index must match the specs (dirs once, IMPLEMENTED gates green)
+        run: uv run python tools/check_spec_index.py
+
   wheel:
     name: Wheel builds and imports standalone
     runs-on: ubuntu-latest
