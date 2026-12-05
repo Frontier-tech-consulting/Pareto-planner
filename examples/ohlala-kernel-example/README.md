@@ -88,10 +88,17 @@ directly when you already have records in memory:
 ```python
 from paretoplanner.evidence import EvidenceStore, import_l0_jsonl, validate_l0_evidence_gate
 
-store = EvidenceStore("evidence.jsonl")
-records = import_l0_jsonl("l0_evidence.jsonl", store)  # validates + appends, fail-closed
-gate = validate_l0_evidence_gate(records)              # the G-evidence gate
+# Ingest into a scratch store first. A row can be schema-valid and still fail the
+# G-evidence gate (a non-zero ir_spill_count, a duplicate key), and import_l0_jsonl
+# appends as it validates — so the destination is only written once the gate passes.
+scratch = EvidenceStore("l0_scratch.jsonl")
+records = import_l0_jsonl("l0_evidence.jsonl", scratch)  # schema + parity, fail-closed
+gate = validate_l0_evidence_gate(records)                # the G-evidence gate
 assert gate.passed, gate.detail
+
+store = EvidenceStore("evidence.jsonl")
+for record in records:
+    store.append(record)
 ```
 
 `l0_row_to_record(row)` converts a single validated `L0EvidenceRow` into an `EvidenceRecord`
