@@ -20,6 +20,16 @@ Exactly one of these values appears in the `Status` column. Each has a mechanica
 A spec may not be marked `IMPLEMENTED` (or `IMPLEMENTED (core)`) while any of its gates is red.
 `tools/check_spec_index.py` enforces this in CI.
 
+## Gates and tickets
+
+A spec's gate table is its **decision gates** — the acceptance criteria a change must satisfy. The
+`Gates` column states the count as `passing/total ✅` for an implemented spec, or `N gates` for one
+still in progress; the checker compares it with the gate table so the count cannot drift.
+
+The delivering ticket is named in the spec's `DECISIONS.md` entries and in the `Gating review` column.
+A ticket is not done until its subtasks are ticked with real output **and** the gates it touches are
+green: the checker owns the gate side, the ticket's acceptance list is the human side.
+
 ## Live specs
 
 | # | Spec | Layer | Wave | Status | Gates | Decision log | Gating review |

@@ -143,6 +143,25 @@ def test_a_gates_count_that_disagrees_with_the_table_is_flagged(tmp_path):
     assert any("Gates cell says 1" in v for v in check_spec_index.check(specs))
 
 
+def test_a_gates_total_that_disagrees_is_flagged(tmp_path):
+    specs = _fixture(tmp_path, gate_rows=5, gates_cell="5/6 ✅")
+    assert any("Gates cell says 6" in v for v in check_spec_index.check(specs))
+
+
+def test_a_gates_claim_of_all_green_with_a_lower_passing_count_is_flagged(tmp_path):
+    specs = _fixture(tmp_path, gate_rows=2, gates_cell="1/2 ✅")
+    assert any("claims 1/2 green" in v for v in check_spec_index.check(specs))
+
+
+def test_a_gates_cell_that_is_not_a_count_is_flagged(tmp_path):
+    specs = _fixture(tmp_path, gates_cell="unknown")
+    assert any("Gates cell is not" in v for v in check_spec_index.check(specs))
+
+
+def test_the_n_gates_form_is_accepted(tmp_path):
+    assert check_spec_index.check(_fixture(tmp_path, gate_rows=2, gates_cell="2 gates")) == []
+
+
 def test_a_roadmap_row_without_a_not_built_note_is_flagged(tmp_path):
     specs = _fixture(tmp_path, roadmap_note="planned someday")
     assert any("explicitly not built" in v for v in check_spec_index.check(specs))
@@ -164,7 +183,7 @@ def test_a_decision_log_link_outside_the_spec_dir_is_flagged(tmp_path):
 
 
 def test_a_decision_log_link_using_parent_traversal_is_flagged(tmp_path):
-    traversal = "00-a/.." + "/elsewhere/DECISIONS.md"  # noqa: the traversal is the input under test
+    traversal = "00-a/.." + "/elsewhere/DECISIONS.md"  # noqa: E501 (the traversal is the input under test)
     specs = _fixture(tmp_path, decision_link=traversal)
     assert any("outside its own directory" in v for v in check_spec_index.check(specs))
 

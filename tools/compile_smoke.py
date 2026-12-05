@@ -1,22 +1,19 @@
 #!/usr/bin/env python3
 """Compile smoke across the target toolchains: CUDA, ROCm, Qualcomm AI Hub.
 
-Each target either produces a compiled artifact or reports a skip with a reason.
-A skip is honest — it never claims a compile that did not happen — and
-``--require <target>`` turns a required target's skip into a failure, so the CI
-job that *does* have the environment fails loudly when the toolchain breaks.
+Each target reports one of three statuses:
 
-Targets
--------
-``cuda``
-    ``torch.compile`` a tiny module on a CUDA device (a real codegen + graph
-    capture). Skips when no CUDA device is present.
-``rocm``
-    The same on ROCm (``torch.version.hip``). Optional today: no ROCm runner is
-    configured, so this reports a skip.
-``qualcomm``
-    A Qualcomm AI Hub compile job per device family (QNN DLC, NPU). Skips when
-    ``QAI_HUB_API_TOKEN`` is unset or ``qai_hub`` is not installed.
+``compiled``
+    an artifact was produced **and verified** (a `torch.compile` graph ran; an AI
+    Hub job reached terminal success and returned a target model);
+``skipped``
+    the toolchain is not present, with a reason — a skip never claims a compile;
+``error``
+    the toolchain was present and compilation failed. An ``error`` is always a
+    nonzero exit, so a broken SDK cannot leave the weekly canary green.
+
+``--require <target>`` additionally makes a *skip* of that target a failure, for
+the CI job that does have the environment.
 
 Usage::
 
@@ -46,16 +43,38 @@ def _skip(target: str, reason: str) -> dict[str, object]:
     return {"target": target, "status": "skipped", "reason": reason}
 
 
+def _error(target: str, reason: str) -> dict[str, object]:
+    return {"target": target, "status": "error", "reason": reason}
+
+
+def _import_torch():
+    import torch  # noqa: PLC0415 - optional, imported lazily for a clean skip
+
+    return torch
+
+
+def _import_qai_hub():
+    import qai_hub  # noqa: PLC0415 - optional, imported lazily for a clean skip
+
+    return qai_hub
+
+
 def _compile_torch(target: str, *, hip: bool) -> dict[str, object]:
     try:
-        import torch
+        torch = _import_torch()
     except Exception as exc:  # noqa: BLE001 - the SDK is optional
         return _skip(target, f"torch not installed: {exc}")
     on_rocm = bool(getattr(torch.version, "hip", None))
-    if hip and not on_rocm:
-        return _skip(target, "no ROCm device (torch.version.hip is empty)")
-    if not hip and not torch.cuda.is_available():
-        return _skip(target, "no CUDA device")
+    if hip:
+        if not on_rocm:
+            return _skip(target, "no ROCm runtime (torch.version.hip is empty)")
+        if not torch.cuda.is_available():
+            return _skip(target, "ROCm runtime present but no HIP device")
+    else:
+        if on_rocm:
+            return _skip(target, "CUDA target on a ROCm build (torch.version.hip is set)")
+        if not torch.cuda.is_available():
+            return _skip(target, "no CUDA device")
     if not hasattr(torch, "compile"):
         return _skip(target, f"torch {torch.__version__} has no torch.compile")
 
@@ -65,10 +84,9 @@ def _compile_torch(target: str, *, hip: bool) -> dict[str, object]:
 
     try:
         module = torch.compile(_Tiny())
-        device = "cuda"
-        module(torch.zeros(1, 16, device=device))
+        module(torch.zeros(1, 16, device="cuda"))
     except Exception as exc:  # noqa: BLE001 - report, do not traceback
-        return {"target": target, "status": "error", "reason": str(exc)}
+        return _error(target, str(exc))
     return {
         "target": target,
         "status": "compiled",
@@ -91,8 +109,8 @@ def compile_qualcomm() -> dict[str, object]:
     if not token:
         return _skip("qualcomm", "QAI_HUB_API_TOKEN is not set")
     try:
-        import qai_hub
-        import torch
+        qai_hub = _import_qai_hub()
+        torch = _import_torch()
     except Exception as exc:  # noqa: BLE001 - the SDKs are optional
         return _skip("qualcomm", f"qai_hub/torch not installed: {exc}")
 
@@ -102,17 +120,25 @@ def compile_qualcomm() -> dict[str, object]:
 
     try:
         model = torch.jit.trace(_Tiny(), torch.zeros(1, 16))
-        jobs = []
+        client = qai_hub.Client(config=qai_hub.ClientConfig(api_token=token))
+        jobs: list[dict[str, str]] = []
         for device_name in QAI_HUB_DEVICES:
-            job = qai_hub.submit_compile_job(
+            device = qai_hub.Device(device_name)
+            job = client.submit_compile_job(
                 model=model,
-                device=qai_hub.Device(device_name),
+                device=device,
+                name=f"compile-smoke-{device_name.replace(' ', '-').lower()}",
                 input_specs={"x": ((1, 16), "float32")},
                 options="--target_runtime qnn_dlc",
             )
-            jobs.append({"device": device_name, "job_id": job.job_id})
+            status = job.wait()
+            if not getattr(status, "success", True):
+                return _error("qualcomm", f"{device_name}: compile job {job.job_id} failed: {status}")
+            if job.get_target_model() is None:
+                return _error("qualcomm", f"{device_name}: job {job.job_id} produced no target model")
+            jobs.append({"device": device_name, "job_id": str(job.job_id)})
     except Exception as exc:  # noqa: BLE001 - report, do not traceback
-        return {"target": "qualcomm", "status": "error", "reason": str(exc)}
+        return _error("qualcomm", str(exc))
     return {"target": "qualcomm", "status": "compiled", "artifact": "qnn_dlc", "jobs": jobs}
 
 
@@ -122,13 +148,24 @@ _RUNNERS = {"cuda": compile_cuda, "rocm": compile_rocm, "qualcomm": compile_qual
 def run(targets: tuple[str, ...], required: set[str]) -> list[dict[str, object]]:
     results = [_RUNNERS[target]() for target in targets]
     for result in results:
-        if result["target"] in required and result["status"] != "compiled":
+        if result["target"] in required:
             result["required"] = True
     return results
 
 
+def failed(results: list[dict[str, object]]) -> list[dict[str, object]]:
+    """A run fails on any ``error``, or on a *required* target that skipped."""
+    return [
+        r
+        for r in results
+        if r["status"] == "error" or (r.get("required") and r["status"] != "compiled")
+    ]
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Compile smoke across CUDA / ROCm / Qualcomm AI Hub.")
+    parser = argparse.ArgumentParser(
+        description="Compile smoke across CUDA / ROCm / Qualcomm AI Hub."
+    )
     parser.add_argument("--target", choices=(*TARGETS, "all"), default="all")
     parser.add_argument(
         "--require",
@@ -142,7 +179,6 @@ def main(argv: list[str] | None = None) -> int:
 
     targets = TARGETS if args.target == "all" else (args.target,)
     results = run(targets, set(args.require))
-    failed = [r for r in results if r.get("required") and r["status"] != "compiled"]
 
     if args.json:
         print(json.dumps({"compile": results}, indent=2))
@@ -150,7 +186,7 @@ def main(argv: list[str] | None = None) -> int:
         for r in results:
             detail = r.get("reason") or r.get("runtime") or ""
             print(f"{r['target']:9} {r['status']:9} {detail}")
-    return 1 if failed else 0
+    return 1 if failed(results) else 0
 
 
 if __name__ == "__main__":

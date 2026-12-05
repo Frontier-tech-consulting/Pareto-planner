@@ -42,7 +42,7 @@ NOT_BUILT = "Explicitly not built:"
 _DEFERRAL = re.compile(r"^#{1,6}\s+.*(out of scope|non-goals|deferred)", re.IGNORECASE | re.MULTILINE)
 _STATUS_TOKEN = re.compile(r"^(IMPLEMENTED \(core\)|IMPLEMENTED|IN PROGRESS|ROADMAP)(?=[\s—(]|$)")
 _HEADER_STATUS = re.compile(r"\*\*Status:\*\*\s*(.+)")
-_COUNT = re.compile(r"(\d+)")
+_GATES = re.compile(r"^\s*(?:(\d+)\s*/\s*(\d+)|(\d+)\s+gates?)\s*(✅)?\s*$", re.IGNORECASE)
 _LINK = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 
 
@@ -92,6 +92,14 @@ def _gate_table(spec_text: str, *, require_status: bool) -> list[list[str]] | No
         if "gate" in header and (not require_status or "status" in header):
             return table
     return None
+
+
+def _parse_gates(match: re.Match[str]) -> tuple[int | None, int]:
+    """Return ``(passing, total)`` for a Gates cell; ``passing`` is None for
+    the ``N gates`` form, which states a total but not a green count."""
+    if match.group(1) is not None:
+        return int(match.group(1)), int(match.group(2))
+    return None, int(match.group(3))
 
 
 def _is_green(cell: str) -> bool:
@@ -213,13 +221,18 @@ def check(specs_dir: Path) -> list[str]:
             if status == "IMPLEMENTED (core)" and not _DEFERRAL.search(spec_text):
                 violations.append(f"{spec_dir}: IMPLEMENTED (core) but names no deferred scope")
 
-        declared = _COUNT.search(row[live_cols["gates"]])
-        if not declared:
-            violations.append(f"{spec_dir}: Gates cell has no count: {row[live_cols['gates']]!r}")
-        elif int(declared.group(1)) != gate_rows:
-            violations.append(
-                f"{spec_dir}: Gates cell says {declared.group(1)} but the gate table has {gate_rows} rows"
-            )
+        gates_cell = row[live_cols["gates"]]
+        gate_match = _GATES.match(gates_cell)
+        if not gate_match:
+            violations.append(f"{spec_dir}: Gates cell is not 'N/M' or 'N gates': {gates_cell!r}")
+        else:
+            passing, total = _parse_gates(gate_match)
+            if total != gate_rows:
+                violations.append(
+                    f"{spec_dir}: Gates cell says {total} but the gate table has {gate_rows} rows"
+                )
+            if (implemented or "✅" in gates_cell) and passing is not None and passing != total:
+                violations.append(f"{spec_dir}: Gates cell claims {passing}/{total} green")
 
         decision_target = _link_target(row[live_cols["decision log"]])
         if decision_target is None:
