@@ -95,7 +95,7 @@ two unrelated changes, split it — the template is not a place to rationalise a
 
 ## Where work lives
 
-`KANBAN.md` mirrors the board. Columns are `status:*` labels — relabel to move a ticket:
+The `status:*` labels are the source of truth for where a ticket sits — relabel to move it:
 
 | Column | Label | Meaning |
 |---|---|---|
@@ -109,9 +109,8 @@ Tickets carry subtasks as checklists and acceptance criteria that name a command
 
 ## The board
 
-`KANBAN.md` mirrors the project board; the `status:*` labels are the **source of truth** and the board
-is a mirror, because a label travels with the issue through a PR, a revert, and a closure while a
-project field does not.
+The `status:*` labels are the **source of truth** and the GitHub Projects board is a mirror, because
+a label travels with the issue through a PR, a revert, and a closure while a project field does not.
 
 ```bash
 gh auth refresh -h github.com -s project,read:project   # once; browser confirmation required
