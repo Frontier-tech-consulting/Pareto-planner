@@ -73,12 +73,21 @@ def check_pair(workload_name: str, environment_name: str) -> list[str]:
 
 def main() -> int:
     failures: list[str] = []
+    checked = 0
     for workload_name, environment_name in WORKLOAD_ENV_PAIRS:
         if not (EXAMPLES / workload_name).is_file():
+            failures.append(f"missing workload fixture: {workload_name}")
             continue
         if not (EXAMPLES / environment_name).is_file():
+            failures.append(f"missing environment fixture: {environment_name}")
             continue
+        checked += 1
         failures.extend(check_pair(workload_name, environment_name))
+
+    if checked == 0:
+        # A gate that checks nothing must not pass: a renamed fixture would
+        # otherwise hide every regression behind a green check.
+        failures.append("no workload/environment pair was checked")
 
     if failures:
         print("G-honesty FAILED:", file=sys.stderr)

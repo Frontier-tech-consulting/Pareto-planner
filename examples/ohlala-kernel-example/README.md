@@ -24,18 +24,26 @@ Both are cited, not regenerated. Nothing in this directory is a projection.
 
 ## Run it
 
+All commands run from the **repo root**.
+
 ```bash
-# 1. Import rows a kernel run already produced
+# 1. Import rows a kernel run already produced (path into the kernel repo)
 python examples/ohlala-kernel-example/emit_l0.py \
   --jsonl ../ohlala-v1-model/docs/results/l0_evidence.jsonl \
   --out evidence.jsonl
 
-# 2. Or point at a results directory and let it find the file
-python examples/ohlala-kernel-example/emit_l0.py --results results/
+# 2. Or point at a results directory and let it find l0_evidence.jsonl
+python examples/ohlala-kernel-example/emit_l0.py \
+  --results examples/ohlala-kernel-example/results/
 
-# 3. Validate only (no store written)
-python examples/ohlala-kernel-example/emit_l0.py --jsonl results/l0_evidence.jsonl
+# 3. Validate only (no store written). With no arguments at all it looks in its
+#    own results/ directory first.
+python examples/ohlala-kernel-example/emit_l0.py
 ```
+
+No `l0_evidence.jsonl` ships in `results/` — the file exists only after a kernel run
+produces it. Until then commands 2 and 3 exit `2` with the upstream command and write
+nothing; that is the intended contract, not a broken example.
 
 Output is a JSON summary — imported count, kernel kinds, and the gate verdict:
 
@@ -44,7 +52,9 @@ Output is a JSON summary — imported count, kernel kinds, and the gate verdict:
  "gate": "G-evidence", "gate_passed": true, "store": "evidence.jsonl"}
 ```
 
-Exit codes: `0` gate passed · `1` gate failed (detail names the missing control) · `2` no input file.
+Exit codes: `0` gate passed · `1` gate failed (detail names the missing control) · `2` no
+input file · `3` the input could not be ingested (schema or parity error). `--out` is
+written **only** when the gate passes.
 
 **Exit 2 is the honest path, not an error to work around.** If `l0_evidence.jsonl` is absent this
 script prints the upstream command and stops. It never synthesises a row. A benchmark that was not run
@@ -64,8 +74,35 @@ Each line must satisfy `paretoplanner.evidence.l0_import.L0EvidenceRow`:
 | `verdict` | `gate="pass"` | parity precedes timing; failing rows are refused unless `--skip-failed` |
 | `key` | unique `(kernel, config_winner, shape)` | a duplicate is a rerun, not a second data point |
 
-`G-evidence` then checks the assembled set: ≥1 record per kernel, zero register spills, and no L0 row
-that forgot its controls.
+`G-evidence` then checks the assembled set: at least one record; `scope="kernel_l0"` and
+`provenance="measured"` on every row; a passing verdict; no serving cost; a quality block; a
+discriminated metrics kind; typed controls present **and** `ir_spill_count == 0`; and unique
+`(kernel, config_winner, shape)` keys. It does not require one record per kernel — a single
+`rmsnorm` row passes.
+
+## The Python API
+
+The CLI is a thin wrapper over two functions in `paretoplanner.evidence`; import them
+directly when you already have records in memory:
+
+```python
+from paretoplanner.evidence import EvidenceStore, import_l0_jsonl, validate_l0_evidence_gate
+
+# Ingest into a scratch store first. A row can be schema-valid and still fail the
+# G-evidence gate (a non-zero ir_spill_count, a duplicate key), and import_l0_jsonl
+# appends as it validates — so the destination is only written once the gate passes.
+scratch = EvidenceStore("l0_scratch.jsonl")
+records = import_l0_jsonl("l0_evidence.jsonl", scratch)  # schema + parity, fail-closed
+gate = validate_l0_evidence_gate(records)                # the G-evidence gate
+assert gate.passed, gate.detail
+
+store = EvidenceStore("evidence.jsonl")
+for record in records:
+    store.append(record)
+```
+
+`l0_row_to_record(row)` converts a single validated `L0EvidenceRow` into an `EvidenceRecord`
+when you are not reading a JSONL file at all.
 
 ## The loop that produces the rows
 

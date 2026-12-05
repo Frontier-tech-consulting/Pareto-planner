@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -36,9 +37,12 @@ from paretoplanner.planner.ohlala_import import import_ohlala_results
 # its own tree, and the example is the single place those numbers are cited from.
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 OHLALA_RESULTS = PROJECT_ROOT / "examples" / "ohlala-kernel-example" / "results"
-# Optional: the full ohlala-v1-model source tree, only used by the reference-code
-# tests. Absent in a standalone checkout, where those tests skip.
-OHLALA_SRC = PROJECT_ROOT.parent / "kernel-engineering" / "ohlala-v1-model" / "src"
+# Optional, opt-in: the full ohlala-v1-model source tree, only used by the
+# reference-code tests. Read from the environment so a standalone checkout can
+# point anywhere; unset or absent, those tests skip rather than encoding a
+# sibling-checkout assumption.
+_OHLALA_SRC_DIR = os.environ.get("OHLALA_SRC_DIR")
+OHLALA_SRC = Path(_OHLALA_SRC_DIR) if _OHLALA_SRC_DIR else None
 
 pytestmark = pytest.mark.skipif(
     not OHLALA_RESULTS.exists(), reason="ohlala-v1-model results not present"
@@ -118,6 +122,10 @@ def test_amdahl_infinite_cap_is_monotone_in_component_share():
 
 def _load_reference_module():
     torch = pytest.importorskip("torch", reason="cpu torch not installed")
+    if OHLALA_SRC is None or not OHLALA_SRC.is_dir():
+        pytest.skip(
+            "set OHLALA_SRC_DIR to the ohlala-v1-model src tree to run reference-code tests"
+        )
     assert str(OHLALA_SRC) not in sys.path
     sys.path.insert(0, str(OHLALA_SRC))
     try:

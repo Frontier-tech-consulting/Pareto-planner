@@ -49,3 +49,26 @@ implementation-ready** until the spec file is amended. The ordered base work is:
    DRAM-roofline threshold, patcher test).
 2. Amend Spec 02 and split it into 02 / 02b / 02c per the 02 triage.
 3. Then implement base-first: core schema → Spec 02 base → Spec 01 kernels.
+
+---
+
+## 2026-12-05 — L0 reference-code tests are opt-in
+
+**Context.** `tests/test_real_ohlala_benchmarks.py` defaulted `OHLALA_SRC_DIR`
+to a sibling checkout (`../kernel-engineering/ohlala-v1-model/src`). A standalone
+checkout with Torch installed therefore raised `ModuleNotFoundError` inside
+`_load_reference_module()` instead of skipping, and the sibling path contradicted
+the example's "no path outside the repo tree" rule. Raised in the Copilot review
+of PR #21.
+
+| Decision | Rationale | Rejected alternative |
+|---|---|---|
+| **`OHLALA_SRC_DIR` is the only source; unset or absent ⇒ skip the reference-code tests** | The reference kernels are the ohlala repo's code, not ours. A standalone checkout must not assume a sibling tree, and a skip names the missing input honestly | Keeping the sibling default (encodes an assumption this repo explicitly dropped) |
+| **Skip, never fail, when the tree is unavailable** | A missing optional input is not a test failure; the suite reports why it did not run | `importorskip` on a path (it checks modules, not directories) |
+
+**Also fixed (same review):** the `examples/ohlala-kernel-example/README.md`
+Python API snippet now ingests into a scratch store and runs the G-evidence gate
+before appending to the destination, matching `emit_l0.py` — the snippet had
+recreated the persistence-before-gate defect this branch fixed.
+
+**Suite:** 221 passed, 14 skipped; `ruff` clean; `grep -rn '../' src tests` empty.
