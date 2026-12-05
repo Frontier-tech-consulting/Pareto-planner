@@ -197,12 +197,13 @@ including what it means for a spec to be done, live in [`CONTRIBUTING.md`](CONTR
 
 | Job | What it proves |
 |---|---|
-| `lint` | `ruff check` across `src`, `tests`, `tools` |
-| `test` | Offline suite on Python 3.11/3.12/3.13, both with and without the `edge` extra |
-| `g-honesty` | Every emitted number is labelled, sourced, and rerun-stable |
-| `spec-index` | The ladder index matches the specs: every dir once, every `IMPLEMENTED` gate green |
+| `static` | `ruff` clean; the ladder index matches the specs; every number is labelled, sourced, rerun-stable |
+| `test` | Offline suite on Python 3.12 / 3.13 with `edge`, and 3.11 bare (graceful degradation) |
 | `wheel` | The wheel installs with **no** extras and all optional integrations degrade cleanly |
+| `compile` (opt-in) | Compile smoke across CUDA / ROCm / Qualcomm AI Hub; a skip is reported, never a pass |
 | `release` (on tag) | Tag equals package version, gates pass, artifacts published |
+
+See [`docs/ci.md`](docs/ci.md) for the spec-feature → check map and the merge-evidence format.
 
 ---
 

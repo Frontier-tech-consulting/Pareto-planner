@@ -16,8 +16,10 @@ env:
   PYTHONUNBUFFERED: "1"
 
 jobs:
-  lint:
-    name: Lint & format
+  # One fast job for every static gate: the spec ladder, provenance, and lint.
+  # They share one sync, so the PR has one place that says "the invariants hold".
+  static:
+    name: Static gates (lint, specs, provenance)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,31 +28,35 @@ jobs:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
       - run: uv sync --extra dev
-      - name: ruff check
+      - name: Lint
         run: uv run ruff check src tests tools
-      - name: ruff format --check
+      - name: Format
         run: uv run ruff format --check src tests tools || true
+      - name: Spec ladder (index matches the specs on disk)
+        run: uv run python tools/check_spec_index.py
+      - name: Provenance (every number labelled, sourced, rerun-stable)
+        run: uv run python tools/check_provenance_honesty.py
 
   test:
-    name: Tests (py${{ matrix.python }}, ${{ matrix.extras }})
+    name: Tests (py${{ matrix.python }}${{ matrix.label }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Bare install: the contract is that the core package works with only
-          # pydantic + pyyaml, and every optional integration degrades explicitly.
+          # Full edge stack on the two current runtimes: the SDKs are the source
+          # of truth when installed.
+          - python: "3.12"
+            extras: "--extra dev --extra edge"
+            label: " + edge"
+          - python: "3.13"
+            extras: "--extra dev --extra edge"
+            label: " + edge"
+          # Bare install on the oldest supported runtime: the core works with only
+          # pydantic + pyyaml and every optional integration degrades explicitly.
           - python: "3.11"
             extras: "--extra dev"
-          - python: "3.12"
-            extras: "--extra dev"
-          - python: "3.13"
-            extras: "--extra dev"
-          # Full edge stack: the SDKs are the source of truth when installed.
-          - python: "3.12"
-            extras: "--extra dev --extra edge"
-          - python: "3.13"
-            extras: "--extra dev --extra edge"
+            label: " (bare)"
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -61,32 +67,6 @@ jobs:
       - run: uv sync --frozen ${{ matrix.extras }}
       - name: pytest
         run: uv run pytest -q --cov=paretoplanner --cov-report=term-missing
-
-  g-honesty:
-    name: G-honesty (provenance gate)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-        with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-      - run: uv sync --extra dev
-      - name: Every number must be labelled (measured | vendor_claim | modelled)
-        run: uv run python tools/check_provenance_honesty.py
-
-  spec-index:
-    name: Spec-index gate (ladder consistency)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-        with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-      - run: uv sync --extra dev
-      - name: The index must match the specs (dirs once, IMPLEMENTED gates green)
-        run: uv run python tools/check_spec_index.py
 
   wheel:
     name: Wheel builds and imports standalone

@@ -27,6 +27,9 @@ uv run python tools/check_provenance_honesty.py
 uv run python tools/check_spec_index.py
 ```
 
+The spec-feature → check map, the compile matrix, and the merge-evidence format are in
+[`docs/ci.md`](docs/ci.md).
+
 Live-silicon tests are opt-in and never run by default:
 
 | Variable | Enables |
