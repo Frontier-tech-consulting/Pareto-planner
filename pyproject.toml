@@ -54,6 +54,9 @@ probe-amd = ["pyrsmi>=0.1"]
 probe-intel = ["dpctl>=0.17"]
 probe-apple = ["mlx>=0.2"]
 probe-vulkan = ["wgpu>=0.15"]
+# Cloud-API probe (tools/probe_fireworks.py): a plain HTTPS client, not a local
+# device SDK, so it is declared separately from the silicon probes above.
+probe-cloud = ["requests>=2.32"]
 
 [project.scripts]
 paretoplanner = "paretoplanner.planner.cli:main"

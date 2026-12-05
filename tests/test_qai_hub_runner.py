@@ -19,6 +19,7 @@ from paretoplanner.edge.qai_hub_runner import (
     audit_from_qai_hub_profile,
     classify_device_kind,
     edge_to_cloud_strategy,
+    load_qai_hub_token,
     run_qai_hub_profile,
 )
 from paretoplanner.evidence import EvidenceStatus, EvidenceStore
@@ -58,6 +59,28 @@ def test_classify_device_kind_distinguishes_exact_vs_family_proxy():
     assert classify_device_kind("Samsung Galaxy S24") is DeviceKind.GENERAL
     assert classify_device_kind("Samsung Galaxy S24 (Family)") is DeviceKind.FAMILY
     assert classify_device_kind("Snapdragon 8 Gen 3 (Proxy)") is DeviceKind.PROXY
+
+
+def test_load_qai_hub_token_skips_empty_values_and_prefers_primary(tmp_path, monkeypatch):
+    env_file = tmp_path / ".env"
+    monkeypatch.delenv("QAI_HUB_API_TOKEN", raising=False)
+    monkeypatch.delenv("QUALCOMM_API_KEY", raising=False)
+
+    # A declared-but-empty primary must not shadow the alias below it.
+    env_file.write_text("# comment\nQAI_HUB_API_TOKEN=\nQUALCOMM_API_KEY=alias-token\n")
+    assert load_qai_hub_token(env_file) == "alias-token"
+
+    # The primary wins when both are set.
+    env_file.write_text("QAI_HUB_API_TOKEN=primary-token\nQUALCOMM_API_KEY=alias-token\n")
+    assert load_qai_hub_token(env_file) == "primary-token"
+
+    # All-empty is unset, not an empty-string token.
+    env_file.write_text("QAI_HUB_API_TOKEN=\nQUALCOMM_API_KEY=\n")
+    assert load_qai_hub_token(env_file) is None
+
+    # The process environment wins over the file.
+    monkeypatch.setenv("QAI_HUB_API_TOKEN", "env-token")
+    assert load_qai_hub_token(env_file) == "env-token"
 
 
 def test_audit_from_qai_hub_profile_handles_fused_npu_and_partial_delegation():

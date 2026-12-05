@@ -83,6 +83,8 @@ uv sync --extra dev --extra edge
 | `edge` | `litert-lm-api`, `qai-hub` | LiteRT-LM sessions and Qualcomm Workbench profiling |
 | `plot` | `matplotlib` | SVG/PNG Pareto charts |
 | `modal` | `modal` | serverless GPU benchmarks |
+| `probe-cloud` | `requests` | the Fireworks serverless cloud-API probe |
+| `probe-nvidia` / `probe-amd` / `probe-intel` / `probe-apple` / `probe-vulkan` | the matching device SDK | live ISA probes on that platform |
 | `cpu-torch` | `torch` (CPU) | running the reference kernels in tests |
 
 ---
