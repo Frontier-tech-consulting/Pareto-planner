@@ -183,6 +183,10 @@ def call_with_thinking(
     if not candidates:
         raise SystemExit("response contained no candidates; a safety filter may have fired")
     candidate = candidates[0]
+    if candidate.get("finishReason") == "MAX_TOKENS":
+        raise SystemExit(
+            f"{model} returned a truncated review; raise --max-output-tokens."
+        )
     text = "".join(
         part.get("text", "") for part in (candidate.get("content") or {}).get("parts", []) or []
     )
