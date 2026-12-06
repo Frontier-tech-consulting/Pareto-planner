@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import platform
 import subprocess
 import sys
 from dataclasses import replace
@@ -43,6 +44,8 @@ from paretoplanner.targets import QuantId, get, get_backend
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PY = sys.executable
 PROBE_TESTS = os.environ.get("PARETO_PROBE_TESTS") == "1"
+#: The always-on host probe is Apple-silicon specific; skip it everywhere else (CI runs on Linux).
+ON_APPLE_SILICON = platform.system() == "Darwin" and platform.machine() == "arm64"
 MODAL_BUDGET_USD = 2.00
 MODAL_GPU_USD_PER_HOUR = {"L4": 0.80, "A100-40GB": 2.10}
 PROMPT_TOKENS, OUTPUT_TOKENS = 512, 128
@@ -99,10 +102,10 @@ def spec(arch, kv_bits: int, block_size: int = 16) -> KVBlockSpec:
 
 
 def measured_cloud_target(preset_key: str, probe: dict):
-    """An ISATarget whose capacity and bandwidth are the *measured* ones (GiB -> SI GB)."""
+    """An ISATarget whose capacity and bandwidth are the *measured* ones (already SI GB)."""
     return replace(
         get(preset_key),
-        mem_capacity_gb=probe["vram_gb"] * (1024**3) / 1e9,
+        mem_capacity_gb=probe["vram_gb"],
         mem_bandwidth_gbs=probe["mem_bandwidth_gbs"],
     )
 
@@ -120,11 +123,15 @@ def prefill_tok_s(target, arch, quant: QuantId) -> float | None:
 # ------------------------------------------------------------------------------------------------
 
 
+@pytest.mark.skipif(
+    not ON_APPLE_SILICON,
+    reason="live Apple-silicon host probe; runs on the M-series dev machine, skipped on CI",
+)
 def test_host_probe_returns_real_measured_values():
     report = probe_host()
     host = report["apple_host"]
     assert host["mlx_available"] is True, host
-    assert host["chip"] == "Apple M4"
+    assert host["chip"].startswith("Apple M")  # any M-series, not one specific SKU
     assert host["memory_size_gb"] > 0
     assert 0.0 < host["usable_fraction_measured"] < 1.0
     assert host["unified_bandwidth_gbs"] > 10.0  # a real benchmark, not a datasheet
@@ -193,7 +200,7 @@ def test_real_configuration_simulation_from_measured_probes():
 
     # --- the laptop tier, from the MEASURED M4 numbers ---
     mac_blocks, mac_reason = blocks_per_gpu(
-        draft_spec, host["memory_size_gb"], DRAFT.params_b * 1.0,
+        draft_spec, host["memory_size_gb"], w_draft,
         usable_vram_fraction=host["usable_fraction_measured"],
     )
     assert mac_reason == "fits_in_vram"
@@ -205,6 +212,7 @@ def test_real_configuration_simulation_from_measured_probes():
     same = handoff_break_even(draft_spec, draft_spec, SEQ_TOKENS, 1.0, 8000.0)
     cross = handoff_break_even(draft_spec, reason_spec, SEQ_TOKENS, 1.0, 8000.0)
     assert same.reason in ("worth_spilling", "not_worth_spilling")
+    assert same.worth_handoff is (same.reason == "worth_spilling")
     assert cross.reason == "incompatible_kv_geometry"
 
 
@@ -219,8 +227,8 @@ def real_report() -> str:
         "|---|---|---|---|---|",
         f"| iPhone 16 | {phone['product_type']} ({phone['hardware_platform']}) | {phone['ram_gb']} GB ({phone['ram_provenance']}) | vendor_claim | vendor_claim |",
         f"| Apple laptop | {host['device_name']} ({host['architecture']}) | {host['memory_size_gb']} GB, {host['gpu_working_set_gb']} GB usable | {host['unified_bandwidth_gbs']} GB/s | NVMe {host['nvme_read_gbs']} GB/s |",
-        f"| Modal L4 | {l4['device_name']} sm_{l4['compute_capability'][0]}{l4['compute_capability'][1]} | {l4['vram_gb']} GiB | {l4['mem_bandwidth_gbs']} GB/s | host RAM {l4['host_ram_bandwidth_gbs']} GB/s |",
-        f"| Modal A100 | {a100['device_name']} sm_{a100['compute_capability'][0]}{a100['compute_capability'][1]} | {a100['vram_gb']} GiB | {a100['mem_bandwidth_gbs']} GB/s | host RAM {a100['host_ram_bandwidth_gbs']} GB/s |",
+        f"| Modal L4 | {l4['device_name']} sm_{l4['compute_capability'][0]}{l4['compute_capability'][1]} | {l4['vram_gb']} GB | {l4['mem_bandwidth_gbs']} GB/s | host RAM {l4['host_ram_bandwidth_gbs']} GB/s |",
+        f"| Modal A100 | {a100['device_name']} sm_{a100['compute_capability'][0]}{a100['compute_capability'][1]} | {a100['vram_gb']} GB | {a100['mem_bandwidth_gbs']} GB/s | host RAM {a100['host_ram_bandwidth_gbs']} GB/s |",
     ]
     return "\n".join(rows)
 

@@ -62,6 +62,8 @@ def test_lmcache_env():
         "LMCACHE_LOCAL_CPU": "True",
         "LMCACHE_MAX_LOCAL_CPU_SIZE": "5.0",
     }
+    with pytest.raises(ValueError):
+        lmcache_env(SPEC, l1_size_gb=0.0)
 
 
 def test_kvbm_env_emits_sizes_and_block_override():

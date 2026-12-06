@@ -21,6 +21,7 @@ from paretoplanner.runtime.integrations import (
 )
 from paretoplanner.runtime.kv_cache import (
     USABLE_VRAM_FRACTION,
+    HandoffBreakEven,
     KVBlockSpec,
     KVFeasibilityReason,
     KVPlan,
@@ -39,6 +40,7 @@ __all__ = [
     "LMCACHE_AVAILABLE",
     "NIXL_AVAILABLE",
     "USABLE_VRAM_FRACTION",
+    "HandoffBreakEven",
     "KVBlockSpec",
     "KVFeasibilityReason",
     "KVPlan",

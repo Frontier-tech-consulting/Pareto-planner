@@ -62,7 +62,8 @@ def probe_cuda_device() -> dict:
         "isa": "cuda",
         "device_name": str(props.name),
         "compute_capability": cc,
-        "vram_gb": round(float(props.total_memory) / (1024**3), 2),
+        # SI gigabytes (1 GB = 1e9 B), matching the repository's unit rule and the target presets.
+        "vram_gb": round(float(props.total_memory) / 1e9, 2),
         "mem_bandwidth_gbs": _measured_bandwidth_gbs(),
         "host_ram_bandwidth_gbs": _host_ram_bandwidth_gbs(),
         "fp16_ok": fp16_ok,

@@ -139,24 +139,36 @@ def test_tier_break_even_validates_inputs():
 
 
 def test_handoff_break_even_flips_on_wan_bandwidth():
-    # Same geometry -> legal. 4096-token prefix = 0.5369 GB; server prefill saves 2048 ms.
+    # Same geometry -> legal. 4096-token prefix = 256 blocks = 0.5369 GB; server prefill saves 2048 ms.
     fast = handoff_break_even(SPEC, SPEC, 4096, wan_transfer_gbps=1.0, server_prefill_tok_s=2000.0)
     assert fast.reason == "worth_spilling"
-    assert fast.tier_name == "wan-edge-to-server"
-    assert fast.prefill_saved_ms_per_block == pytest.approx(2048.0)
+    assert fast.worth_handoff is True
+    assert fast.link_name == "wan-edge-to-server"
+    assert fast.server_prefill_saved_ms == pytest.approx(2048.0)
+    assert fast.handoff_state_gb == pytest.approx(256 * 0.002097152)
     # A 10x slower WAN makes the transfer (5369 ms) exceed the saved prefill (2048 ms).
     slow = handoff_break_even(SPEC, SPEC, 4096, wan_transfer_gbps=0.1, server_prefill_tok_s=2000.0)
     assert slow.reason == "not_worth_spilling"
+    assert slow.worth_handoff is False
 
 
 def test_handoff_rejects_incompatible_kv_geometry():
     other = KVBlockSpec(num_layers=64, num_kv_heads=8, head_dim=128, kv_bits=16, block_size=16)
     verdict = handoff_break_even(SPEC, other, 4096, wan_transfer_gbps=1.0, server_prefill_tok_s=2000.0)
     assert verdict.reason == "incompatible_kv_geometry"
-    assert verdict.worth_spilling is False
+    assert verdict.worth_handoff is False
     # Same geometry but a different kv_bits is also incompatible (block reuse is numerically invalid).
     fp8 = KVBlockSpec(num_layers=32, num_kv_heads=8, head_dim=128, kv_bits=8, block_size=16)
     assert handoff_break_even(SPEC, fp8, 4096, 1.0, 2000.0).reason == "incompatible_kv_geometry"
+
+
+def test_handoff_validates_inputs_and_labels_provenance():
+    with pytest.raises(ValueError):
+        handoff_break_even(SPEC, SPEC, 4096, 1.0, 2000.0, safety_margin=0.9)
+    with pytest.raises(ValueError):
+        handoff_break_even(SPEC, SPEC, -1, 1.0, 2000.0)
+    measured = handoff_break_even(SPEC, SPEC, 4096, 1.0, 2000.0, provenance="measured")
+    assert measured.provenance == "measured"
 
 
 # --- plan_kv convenience -----------------------------------------------------------
@@ -179,3 +191,27 @@ def test_plan_kv_assembles_the_full_answer():
     verdicts = {t.tier_name: t for t in plan.tiers}
     assert verdicts["host-ram"].reason == "worth_spilling"
     assert verdicts["nvme"].reason == "not_worth_spilling"
+    assert plan.provenance == "modelled"  # the default trust tier
+
+
+def test_plan_kv_propagates_provenance_and_validates_inputs():
+    plan = plan_kv(
+        SPEC,
+        vram_capacity_gb=24.0,
+        weights_gb=16.0,
+        seq_len=4096,
+        tiers=(("host-ram", 64.0, 25.0),),
+        prefill_tok_s=40_000.0,
+        provenance="vendor_claim",
+    )
+    assert plan.provenance == "vendor_claim"
+    assert plan.tiers[0].provenance == "vendor_claim"
+    # Negative or impossible inputs fail closed instead of returning a misleading value.
+    with pytest.raises(ValueError):
+        blocks_per_gpu(SPEC, vram_capacity_gb=0.0, weights_gb=0.0)
+    with pytest.raises(ValueError):
+        blocks_per_gpu(SPEC, vram_capacity_gb=24.0, weights_gb=-1.0)
+    with pytest.raises(ValueError):
+        tier_break_even(SPEC, "t", -1.0, 25.0, 40_000.0)
+    with pytest.raises(ValueError):
+        max_concurrent_sequences(10, -1)

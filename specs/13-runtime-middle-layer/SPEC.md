@@ -450,7 +450,8 @@ from typing import Literal
 
 Provenance = Literal["unverified", "arch_ready", "modelled", "vendor_claim", "measured"]
 FeasibilityReason = Literal[
-    "fits_in_vram", "vram_oom", "worth_spilling", "not_worth_spilling", "tier_smaller_than_one_block",
+    "fits_in_vram", "vram_oom", "worth_spilling", "not_worth_spilling",
+    "tier_smaller_than_one_block", "incompatible_kv_geometry",
 ]
 
 
@@ -499,6 +500,30 @@ class TierBreakEven:
     provenance: Provenance = "modelled"
 
 
+@dataclass(frozen=True)
+class HandoffBreakEven:
+    """Break-even verdict for handing the edge SLM's shared-prefix KV to the server reasoning model.
+
+    Prices the **whole prefix**, not one block: ``transfer_ms`` and ``server_prefill_saved_ms`` are
+    prefix-level, and ``worth_handoff`` is legal only when the two KV geometries and ``kv_bits``
+    match. It is a separate type from ``TierBreakEven`` so no prefix-level latency is mislabelled as a
+    per-block one and no ``tier_capacity_gb=0.0`` placeholder can be mistaken for a real capacity.
+    """
+
+    prefix_tokens: int
+    handoff_state_gb: float
+    wan_transfer_gbps: float
+    transfer_ms: float
+    server_prefill_saved_ms: float
+    net_savings_ms: float
+    break_even_gbps: float
+    safety_margin: float
+    worth_handoff: bool
+    reason: FeasibilityReason
+    link_name: str = "wan-edge-to-server"
+    provenance: Provenance = "modelled"
+
+
 def kv_footprint_gb(
     spec: KVBlockSpec, seq_len: int, batch: int, *, paged_block_aligned: bool = True
 ) -> float:
@@ -534,9 +559,11 @@ def tier_break_even(
     """worth_spilling iff the tier holds >= 1 block and transfer_ms * margin < prefill_saved_ms."""
 ```
 
-`paretoplanner.runtime` exports `KVBlockSpec`, `TierBreakEven`, `kv_footprint_gb`, `blocks_per_gpu`,
-`max_concurrent_sequences`, `tier_break_even`, `handoff_break_even`. No scheduler, no allocation, no
-I/O is exported.
+`paretoplanner.runtime` exports `KVBlockSpec`, `TierBreakEven`, `HandoffBreakEven`, `KVPlan`,
+`kv_footprint_gb`, `blocks_per_gpu`, `max_concurrent_sequences`, `tier_break_even`, `handoff_break_even`,
+and `plan_kv`. The package also re-exports the optional vendor config translators from
+`runtime/integrations.py` (`lmcache_*`, `kvbm_env`, `nixl_transport`, `describe_integrations`); those
+emit config surfaces only — no scheduler, no allocation, and no I/O is exported.
 
 ```python
 def handoff_break_even(
@@ -548,12 +575,12 @@ def handoff_break_even(
     *,
     safety_margin: float = 1.0,
     provenance: Provenance = "modelled",
-) -> TierBreakEven:
+) -> HandoffBreakEven:
     """Price handing the edge SLM's shared-prefix KV to the server reasoning model.
 
     Legal only when the two KV geometries and kv_bits match; otherwise the reason is
     'incompatible_kv_geometry' and the server must re-prefill. Worth it iff
-    transfer_ms < server_prefill_saved_ms. tier_name='wan-edge-to-server'.
+    transfer_ms * safety_margin < server_prefill_saved_ms. link_name='wan-edge-to-server'.
     """
 ```
 

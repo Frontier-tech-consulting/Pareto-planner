@@ -100,7 +100,21 @@ def lmcache_connector_config(
 
 
 def lmcache_env(spec: KVBlockSpec, *, l1_size_gb: float) -> dict[str, str]:
-    """Environment variables for an LMCache deployment, derived from the oracle's geometry."""
+    """Environment variables for an LMCache deployment, derived from the oracle's geometry.
+
+    Args:
+        spec: The KV block geometry (sets ``LMCACHE_CHUNK_SIZE``).
+        l1_size_gb: LMCache's local CPU (L1) cache size, in decimal GB.
+
+    Returns:
+        The ``LMCACHE_*`` environment variables for the deployment.
+
+    Raises:
+        ValueError: If ``l1_size_gb`` is not positive — a non-positive cache size is a config bug,
+            not a valid request, so it fails closed rather than emitting a negative env var.
+    """
+    if l1_size_gb <= 0:
+        raise ValueError(f"l1_size_gb must be > 0, got {l1_size_gb!r}")
     return {
         "LMCACHE_CHUNK_SIZE": str(lmcache_chunk_tokens(spec)),
         "LMCACHE_LOCAL_CPU": "True",

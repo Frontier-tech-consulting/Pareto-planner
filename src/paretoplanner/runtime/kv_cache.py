@@ -136,6 +136,21 @@ class TierBreakEven:
     ``worth_spilling`` is ``True`` iff the tier holds at least one block **and**
     ``transfer_ms * safety_margin < prefill_saved_ms`` — i.e. the transfer is cheaper than recomputing
     the prefix. Every field carries its unit in the name.
+
+    Attributes:
+        tier_name: The tier being priced (for example ``"host-ram"`` or ``"nvme"``).
+        tier_capacity_gb: Usable capacity of the tier, in decimal GB.
+        tier_capacity_blocks: Whole KV blocks the tier can hold (``0`` = smaller than one block).
+        transfer_gbps: Sustained link bandwidth into the tier, in GB/s.
+        prefill_tok_s: Prefill rate used to price recompute, in tokens/s.
+        transfer_ms_per_block: Time to move one block into the tier, in ms.
+        prefill_saved_ms_per_block: Prefill time one reused block avoids, in ms.
+        net_savings_ms_per_block: ``prefill_saved_ms_per_block - transfer_ms_per_block``.
+        break_even_gbps: Minimum tier bandwidth for spill parity, in GB/s.
+        safety_margin: Conservatism applied to the transfer time (``>= 1.0``).
+        worth_spilling: ``True`` when the tier holds a block and the transfer beats recompute.
+        reason: Named verdict — never a bare ``None`` or a misleading zero.
+        provenance: Trust tier of the inputs that produced this verdict.
     """
 
     tier_name: str
@@ -154,8 +169,57 @@ class TierBreakEven:
 
 
 @dataclass(frozen=True)
+class HandoffBreakEven:
+    """Verdict for handing the edge SLM's shared-prefix KV to the server reasoning model.
+
+    Unlike :class:`TierBreakEven`, which prices **one block**, this prices a **whole prefix**: the
+    edge sends the SLM's KV for the shared prefix over the WAN, and the server either reuses it
+    (skipping prefill) or recomputes from raw tokens. Reuse is legal only when the two KV geometries
+    and ``kv_bits`` match. ``worth_handoff`` is ``True`` iff reuse is legal **and**
+    ``transfer_ms * safety_margin < server_prefill_saved_ms``.
+
+    Attributes:
+        prefix_tokens: Shared-prefix length whose KV would move, in tokens.
+        handoff_state_gb: The KV payload that actually moves, in decimal GB (block-rounded).
+        wan_transfer_gbps: WAN link bandwidth, in GB/s.
+        transfer_ms: Time to move ``handoff_state_gb`` across the WAN, in ms.
+        server_prefill_saved_ms: Server prefill time avoided by reuse, in ms.
+        net_savings_ms: ``server_prefill_saved_ms - transfer_ms``; positive favours reuse.
+        break_even_gbps: Minimum WAN bandwidth for reuse parity, in GB/s.
+        safety_margin: Conservatism applied to the transfer time (``>= 1.0``).
+        worth_handoff: ``True`` when reuse is legal and the transfer beats re-prefill.
+        reason: ``worth_spilling`` / ``not_worth_spilling`` / ``incompatible_kv_geometry``.
+        link_name: Human-readable link label, fixed at ``"wan-edge-to-server"``.
+        provenance: Trust tier of the inputs that produced this verdict.
+    """
+
+    prefix_tokens: int
+    handoff_state_gb: float
+    wan_transfer_gbps: float
+    transfer_ms: float
+    server_prefill_saved_ms: float
+    net_savings_ms: float
+    break_even_gbps: float
+    safety_margin: float
+    worth_handoff: bool
+    reason: KVFeasibilityReason
+    link_name: str = "wan-edge-to-server"
+    provenance: Provenance = "modelled"
+
+
+@dataclass(frozen=True)
 class KVPlan:
-    """The oracle's answer for one (spec, target, workload) tuple."""
+    """The oracle's answer for one (spec, target, workload) tuple.
+
+    Attributes:
+        spec: The block geometry the plan was computed for.
+        blocks_per_gpu: KV blocks that fit in the usable VRAM budget.
+        feasibility: ``fits_in_vram`` or ``vram_oom``.
+        kv_footprint_gb: KV footprint for the workload, in decimal GB.
+        max_concurrent_sequences: Sequences the budget admits at the workload's context length.
+        tiers: One :class:`TierBreakEven` per priced tier (empty when no prefill rate was given).
+        provenance: Trust tier forwarded to every tier verdict.
+    """
 
     spec: KVBlockSpec
     blocks_per_gpu: int
@@ -163,6 +227,7 @@ class KVPlan:
     kv_footprint_gb: float
     max_concurrent_sequences: int
     tiers: tuple[TierBreakEven, ...] = field(default_factory=tuple)
+    provenance: Provenance = "modelled"
 
 
 def kv_footprint_gb(
@@ -191,13 +256,36 @@ def blocks_per_gpu(
     *,
     usable_vram_fraction: float = USABLE_VRAM_FRACTION,
 ) -> tuple[int, KVFeasibilityReason]:
-    """KV blocks that fit in ``usable_vram_fraction * vram_capacity_gb - weights_gb``.
+    """How many KV blocks fit in the GPU's usable memory after the weights.
 
-    Returns ``(0, "vram_oom")`` when weights + one block do not fit. The hand-arithmetic check
-    (24 GB card, 16 GB FP16 weights, 0.9 usable, 2 097 152 B/block) is 2670 blocks.
+    The budget is ``usable_vram_fraction * vram_capacity_gb - weights_gb``. When not even one block
+    fits, the result is ``(0, "vram_oom")`` so the caller can name the failure instead of reading a
+    zero as a real value.
+
+    Args:
+        spec: The KV block geometry.
+        vram_capacity_gb: Total accelerator memory, in decimal GB.
+        weights_gb: Memory the model weights occupy, in decimal GB.
+        usable_vram_fraction: Share of ``vram_capacity_gb`` usable for weights + KV (default 0.90).
+
+    Returns:
+        ``(blocks, "fits_in_vram")`` on success, or ``(0, "vram_oom")`` when the weights leave no
+        room for a block.
+
+    Raises:
+        ValueError: If ``usable_vram_fraction`` is outside ``(0, 1]``, ``vram_capacity_gb`` is not
+            positive, or ``weights_gb`` is negative.
+
+    Note:
+        The hand-arithmetic check (24 GB card, 16 GB FP16 weights, 0.9 usable, 2 097 152 B/block) is
+        2670 blocks.
     """
     if not 0.0 < usable_vram_fraction <= 1.0:
         raise ValueError(f"usable_vram_fraction must be in (0, 1], got {usable_vram_fraction!r}")
+    if vram_capacity_gb <= 0:
+        raise ValueError(f"vram_capacity_gb must be > 0, got {vram_capacity_gb!r}")
+    if weights_gb < 0:
+        raise ValueError(f"weights_gb must be >= 0, got {weights_gb!r}")
     budget_bytes = (usable_vram_fraction * vram_capacity_gb - weights_gb) * _BYTES_PER_GB
     if budget_bytes < spec.bytes_per_block:
         return 0, "vram_oom"
@@ -210,13 +298,28 @@ def max_concurrent_sequences(
     *,
     block_size: int = 16,
 ) -> int:
-    """Concurrent sequences admitted by ``available_vram_blocks`` at ``seq_len``.
+    """How many sequences the KV budget admits at a given context length.
 
-    Uses *active* (reserved) blocks — ``ceil(seq_len / block_size)`` per sequence — because a running
-    sequence reserves its final partial block too.
+    Each running sequence reserves ``ceil(seq_len / block_size)`` blocks, including its final partial
+    block, so the answer is ``available_vram_blocks // blocks_per_sequence``.
+
+    Args:
+        available_vram_blocks: Free KV blocks (for example from :func:`blocks_per_gpu`).
+        seq_len: Context length per sequence, in tokens.
+        block_size: PagedAttention block size, in tokens (default 16).
+
+    Returns:
+        The number of concurrent sequences; ``0`` when the budget or context is zero.
+
+    Raises:
+        ValueError: If ``available_vram_blocks`` or ``seq_len`` is negative, or ``block_size < 1``.
     """
     if available_vram_blocks < 0:
         raise ValueError(f"available_vram_blocks must be >= 0, got {available_vram_blocks!r}")
+    if seq_len < 0:
+        raise ValueError(f"seq_len must be >= 0, got {seq_len!r}")
+    if block_size < 1:
+        raise ValueError(f"block_size must be >= 1, got {block_size!r}")
     blocks_per_seq = _ceil_div(seq_len, block_size) if seq_len > 0 else 0
     if blocks_per_seq == 0:
         return 0
@@ -235,14 +338,33 @@ def tier_break_even(
 ) -> TierBreakEven:
     """Price spilling one full KV block into ``tier_name``.
 
-    Spilling is worth it iff the tier holds >= 1 block **and**
-    ``transfer_ms * safety_margin < prefill_saved_ms``. ``safety_margin`` (default 1.0 = pure
-    arithmetic) absorbs DMA jitter and link contention; the modelled planning default is 1.15.
+    Spilling is worth it iff the tier holds at least one block **and**
+    ``transfer_ms * safety_margin < prefill_saved_ms`` — the transfer is cheaper than recomputing.
+
+    Args:
+        spec: The KV block geometry.
+        tier_name: Label for the tier being priced (for example ``"host-ram"``).
+        tier_capacity_gb: Usable tier capacity, in decimal GB.
+        transfer_gbps: Sustained link bandwidth into the tier, in GB/s.
+        prefill_tok_s: Prefill rate used to price recompute, in tokens/s.
+        safety_margin: Conservatism on the transfer time, ``>= 1.0`` (default 1.0 = pure arithmetic;
+            the modelled planning default is 1.15).
+        provenance: Trust tier of the inputs (default ``"modelled"``).
+
+    Returns:
+        A :class:`TierBreakEven` whose ``reason`` is ``worth_spilling``, ``not_worth_spilling``, or
+        ``tier_smaller_than_one_block``.
+
+    Raises:
+        ValueError: If ``transfer_gbps`` or ``prefill_tok_s`` is not positive, ``tier_capacity_gb`` is
+            negative, or ``safety_margin < 1.0``.
     """
     if transfer_gbps <= 0:
         raise ValueError(f"transfer_gbps must be > 0, got {transfer_gbps!r}")
     if prefill_tok_s <= 0:
         raise ValueError(f"prefill_tok_s must be > 0, got {prefill_tok_s!r}")
+    if tier_capacity_gb < 0:
+        raise ValueError(f"tier_capacity_gb must be >= 0, got {tier_capacity_gb!r}")
     if safety_margin < 1.0:
         raise ValueError(f"safety_margin must be >= 1.0, got {safety_margin!r}")
 
@@ -285,13 +407,35 @@ def handoff_break_even(
     *,
     safety_margin: float = 1.0,
     provenance: Provenance = "modelled",
-) -> TierBreakEven:
+) -> HandoffBreakEven:
     """Price handing the edge SLM's shared-prefix KV to the server reasoning model (Spec 13 §2a).
 
-    This is the delegation decision: the edge device is just another tier, and the WAN is the link.
-    Reuse is **legal only when the two KV geometries and ``kv_bits`` match**; otherwise the reason is
-    ``incompatible_kv_geometry`` and the server must re-prefill. When legal, reuse pays iff
+    This is the delegation decision: the edge device is just another memory tier, and the WAN is the
+    link between them. The priced quantity is the **whole shared prefix**, not one block — the edge
+    sends the SLM's KV for that prefix, and the server either reuses it (skipping prefill) or
+    recomputes from raw tokens.
+
+    Reuse is **legal only when the two KV geometries and ``kv_bits`` match** (the repository's
+    block-reuse invariant); otherwise the reason is ``incompatible_kv_geometry`` and the server must
+    re-prefill. When reuse is legal it pays iff
     ``transfer_ms * safety_margin < server_prefill_saved_ms``.
+
+    Args:
+        slm_spec: KV geometry of the edge SLM that produced the prefix.
+        reason_spec: KV geometry of the server reasoning model that would reuse it.
+        prefix_tokens: Length of the shared prefix whose KV would move, in tokens.
+        wan_transfer_gbps: WAN link bandwidth between edge and server, in GB/s.
+        server_prefill_tok_s: Server prefill rate used to price recompute, in tokens/s.
+        safety_margin: Conservatism on the transfer time, ``>= 1.0`` (default 1.0 = pure arithmetic).
+        provenance: Trust tier of the inputs (default ``"modelled"``).
+
+    Returns:
+        A :class:`HandoffBreakEven` whose ``reason`` is ``worth_spilling``,
+        ``not_worth_spilling``, or ``incompatible_kv_geometry``.
+
+    Raises:
+        ValueError: If ``prefix_tokens`` is negative, ``wan_transfer_gbps`` or
+            ``server_prefill_tok_s`` is not positive, or ``safety_margin < 1.0``.
     """
     if prefix_tokens < 0:
         raise ValueError(f"prefix_tokens must be >= 0, got {prefix_tokens!r}")
@@ -299,35 +443,37 @@ def handoff_break_even(
         raise ValueError(f"wan_transfer_gbps must be > 0, got {wan_transfer_gbps!r}")
     if server_prefill_tok_s <= 0:
         raise ValueError(f"server_prefill_tok_s must be > 0, got {server_prefill_tok_s!r}")
+    if safety_margin < 1.0:
+        raise ValueError(f"safety_margin must be >= 1.0, got {safety_margin!r}")
 
     # The moved payload is the SLM's KV for the shared prefix, rounded up to whole blocks.
-    handoff_bytes = slm_spec.blocks_for(prefix_tokens) * slm_spec.bytes_per_block
-    handoff_gb = handoff_bytes / _BYTES_PER_GB
-    transfer_ms = (handoff_gb / wan_transfer_gbps) * 1000.0
-    prefill_saved_ms = prefix_tokens / server_prefill_tok_s * 1000.0
+    handoff_blocks = slm_spec.blocks_for(prefix_tokens)
+    handoff_state_gb = handoff_blocks * slm_spec.gb_per_block
+    transfer_ms = (handoff_state_gb / wan_transfer_gbps) * 1000.0
+    server_prefill_saved_ms = prefix_tokens / server_prefill_tok_s * 1000.0
     break_even_gbps = (
-        handoff_gb * 1000.0 * safety_margin / prefill_saved_ms if prefill_saved_ms > 0 else 0.0
+        handoff_state_gb * 1000.0 * safety_margin / server_prefill_saved_ms
+        if server_prefill_saved_ms > 0
+        else 0.0
     )
 
     if not slm_spec.kv_geometry_matches(reason_spec):
         worth, reason = False, "incompatible_kv_geometry"
-    elif transfer_ms * safety_margin < prefill_saved_ms:
+    elif transfer_ms * safety_margin < server_prefill_saved_ms:
         worth, reason = True, "worth_spilling"
     else:
         worth, reason = False, "not_worth_spilling"
 
-    return TierBreakEven(
-        tier_name="wan-edge-to-server",
-        tier_capacity_gb=0.0,
-        tier_capacity_blocks=0,
-        transfer_gbps=wan_transfer_gbps,
-        prefill_tok_s=server_prefill_tok_s,
-        transfer_ms_per_block=transfer_ms,
-        prefill_saved_ms_per_block=prefill_saved_ms,
-        net_savings_ms_per_block=prefill_saved_ms - transfer_ms,
+    return HandoffBreakEven(
+        prefix_tokens=prefix_tokens,
+        handoff_state_gb=handoff_state_gb,
+        wan_transfer_gbps=wan_transfer_gbps,
+        transfer_ms=transfer_ms,
+        server_prefill_saved_ms=server_prefill_saved_ms,
+        net_savings_ms=server_prefill_saved_ms - transfer_ms,
         break_even_gbps=break_even_gbps,
         safety_margin=safety_margin,
-        worth_spilling=worth,
+        worth_handoff=worth,
         reason=reason,
         provenance=provenance,
     )
@@ -344,11 +490,28 @@ def plan_kv(
     prefill_tok_s: float | None = None,
     usable_vram_fraction: float = USABLE_VRAM_FRACTION,
     safety_margin: float = 1.0,
+    provenance: Provenance = "modelled",
 ) -> KVPlan:
     """Assemble the full oracle answer for one configuration.
 
-    ``tiers`` is a sequence of ``(name, capacity_gb, transfer_gbps)``; when ``prefill_tok_s`` is given,
-    each is priced with :func:`tier_break_even`. This is the single call the simulator/planner makes.
+    This is the single call the simulator and planner make: it fits the blocks, computes the KV
+    footprint and the concurrency ceiling, and (when a prefill rate is given) prices every tier.
+
+    Args:
+        spec: The KV block geometry.
+        vram_capacity_gb: Total accelerator memory, in decimal GB.
+        weights_gb: Memory the model weights occupy, in decimal GB.
+        seq_len: Context length per sequence, in tokens.
+        batch: Number of sequences in the workload (default 1).
+        tiers: Priced tiers as ``(name, capacity_gb, transfer_gbps)`` tuples (default none).
+        prefill_tok_s: Prefill rate for pricing recompute, in tokens/s. When ``None``, tiers are left
+            unpriced and ``KVPlan.tiers`` is empty.
+        usable_vram_fraction: Share of VRAM usable for weights + KV (default 0.90).
+        safety_margin: Conservatism on transfer times, ``>= 1.0`` (default 1.0).
+        provenance: Trust tier forwarded to every tier verdict (default ``"modelled"``).
+
+    Returns:
+        A :class:`KVPlan` with the blocks, footprint, concurrency ceiling, and per-tier verdicts.
     """
     blocks, feasibility = blocks_per_gpu(
         spec,
@@ -366,6 +529,7 @@ def plan_kv(
                 transfer_gbps,
                 prefill_tok_s,
                 safety_margin=safety_margin,
+                provenance=provenance,
             )
             for name, capacity_gb, transfer_gbps in tiers
         ]
@@ -376,11 +540,13 @@ def plan_kv(
         kv_footprint_gb=kv_footprint_gb(spec, seq_len, batch),
         max_concurrent_sequences=max_concurrent_sequences(blocks, seq_len, block_size=spec.block_size),
         tiers=tuple(verdicts),
+        provenance=provenance,
     )
 
 
 __all__ = [
     "USABLE_VRAM_FRACTION",
+    "HandoffBreakEven",
     "KVBlockSpec",
     "KVFeasibilityReason",
     "KVPlan",

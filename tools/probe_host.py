@@ -23,26 +23,32 @@ import time
 
 
 def probe_apple_host() -> dict:
-    """Measured unified-memory and NVMe numbers for this Apple Silicon host."""
+    """Measured unified-memory and NVMe numbers for this Apple Silicon host.
+
+    Values that cannot be read are reported as ``None`` (with the reason in ``mlx_error``) rather than
+    a fabricated ``0``, so a caller can tell "not measured" from "measured as zero".
+    """
+    memsize = _sysctl("hw.memsize")
     out: dict = {
         "kind": "apple_host",
         "machine": platform.machine(),
-        "chip": _sysctl("machdep.cpu.brand_string") or _sysctl("hw.model"),
-        "ram_gb": round(int(_sysctl("hw.memsize") or 0) / 1e9, 2),
+        "chip": _sysctl("machdep.cpu.brand_string") or _sysctl("hw.model") or None,
+        # `hw.memsize` is a byte count; None when the sysctl is unreadable (never 0.0).
+        "ram_gb": round(int(memsize) / 1e9, 2) if memsize.isdigit() else None,
     }
     try:
         import mlx.core as mx
 
         info = dict(mx.device_info())
+        memory_size = info.get("memory_size", 0)
+        working_set = info.get("max_recommended_working_set_size", 0)
         out["mlx_available"] = True
         out["device_name"] = info.get("device_name", "")
         out["architecture"] = info.get("architecture", "")
-        out["memory_size_gb"] = round(info.get("memory_size", 0) / 1e9, 2)
-        out["gpu_working_set_gb"] = round(info.get("max_recommended_working_set_size", 0) / 1e9, 2)
-        mem = info.get("memory_size", 0) or 1
-        out["usable_fraction_measured"] = round(
-            info.get("max_recommended_working_set_size", 0) / mem, 4
-        )
+        out["memory_size_gb"] = round(memory_size / 1e9, 2)
+        out["gpu_working_set_gb"] = round(working_set / 1e9, 2)
+        # Only a real memory size yields a usable fraction; otherwise None, never 0.0 or 1.0.
+        out["usable_fraction_measured"] = round(working_set / memory_size, 4) if memory_size else None
         out["unified_bandwidth_gbs"] = _mlx_bandwidth_gbs()
     except Exception as exc:  # pragma: no cover - mlx is an optional probe extra
         out["mlx_available"] = False

@@ -184,3 +184,53 @@ usable; L4 233.6 GB/s (0.78× datasheet); A100-40GB 1373.9 GB/s (0.88× datashee
 
 **Alternatives rejected.** Reading a cached probe JSON (the owner rejected cached/modelled values);
 probing the iPhone's bandwidth from the host (not possible — its memory stays `vendor_claim`).
+
+---
+
+## 2026-12-06 — independent review triage (`gemini-4-hydrogen`, high reasoning) and the §9 amendment
+
+**Decision.** Triaged the independent review of the S2.1 landing (PR #27) and amended Spec 13 §9 so the
+code and the spec agree:
+
+1. `handoff_break_even` now returns a dedicated **`HandoffBreakEven`** instead of reusing
+   `TierBreakEven`. The handoff prices a *whole prefix*, not one block, so its latencies are
+   prefix-level (`transfer_ms`, `server_prefill_saved_ms`) and it carries no misleading
+   `tier_capacity_gb=0.0` / `tier_capacity_blocks=0` placeholders. `worth_handoff` replaces
+   `worth_spilling` on that type.
+2. `KVPlan` and `plan_kv` carry a **`provenance`** field/argument, forwarded to every tier verdict, so a
+   caller with measured inputs can label them instead of being forced to `modelled`.
+3. §9's `FeasibilityReason` literal now includes `incompatible_kv_geometry` (it was in the code but
+   missing from the spec).
+4. §9's export sentence now lists `HandoffBreakEven`, `KVPlan`, and `plan_kv`, and states that the
+   optional integration translators are re-exported (config surfaces only — still no I/O).
+
+**Rationale.** The gating review was run by `gemini-4-hydrogen` (`thinkingLevel: high`, 2026-12-06) — a
+*different* model from the architecture author (`gemini-4-neon`) — against the spec text, the decision
+log, ticket #3, and the full code diff. It confirmed the arithmetic and four of the five gates, and
+independently reproduced all seven hand-arithmetic anchors. It failed `G-kv-units` and raised the
+findings below. Every finding is triaged; the code and the spec now match.
+
+**Findings triage (11 findings + 1 non-issue):**
+
+| # | Finding | Verdict | Action |
+|---|---|---|---|
+| 1 | `test_real_probe_e2e.py::test_host_probe_returns_real_measured_values` runs unconditionally and asserts `chip == "Apple M4"`, so `pytest -q` fails on Linux CI (`ubuntu-latest`) | **ACCEPT** | Gate with `skipif(not ON_APPLE_SILICON)`; assert `chip.startswith("Apple M")` |
+| 2 | `tools/probe_nvidia_modal.py` computes `vram_gb` with `1024**3` (GiB), violating §10 SI-GB | **ACCEPT** | Divide by `1e9`; drop the reverse conversion in the test |
+| 3 | `handoff_break_even` returns prefix-level ms in `*_per_block` fields and a `0.0` capacity placeholder | **ACCEPT** | New `HandoffBreakEven`; §9 amended (this entry) |
+| 4 | `handoff_break_even` omits the `safety_margin >= 1.0` guard that `tier_break_even` has | **ACCEPT** | Add the guard |
+| 5 | `plan_kv`/`KVPlan` carry no `provenance` | **ACCEPT** | Add the field/argument and forward it |
+| 6 | `blocks_per_gpu` / `tier_break_even` / `max_concurrent_sequences` do not reject impossible inputs | **ACCEPT** | Validate `vram_capacity_gb > 0`, `weights_gb >= 0`, `tier_capacity_gb >= 0`, `seq_len >= 0` |
+| 7 | `test_hybrid_edge_cloud_e2e.py` re-declares `0.9`/`0.90` | **ACCEPT** | Import `USABLE_VRAM_FRACTION` |
+| 8 | `tools/probe_host.py` silently falls back to `or 0` / `or 1` | **ACCEPT** | Report `None` when a value is unreadable |
+| 9 | `integrations.py:lmcache_env` does not validate `l1_size_gb` | **ACCEPT** | Raise on `l1_size_gb <= 0` |
+| 10 | `test_real_probe_e2e.py` uses the magic number `DRAFT.params_b * 1.0` | **ACCEPT** | Reuse `w_draft` from the quant format |
+| 11 | `runtime/__init__.py` exports integration symbols beyond §9 | **ACCEPT** | Document the re-exports in §9 |
+| 12 | `ruff` "cannot be verified from the diff" | **REJECT** | Not a code finding; `ruff check src tests tools` was run and is clean |
+
+**Evidence after the fixes.** `uv run pytest` → 303 passed, 16 skipped; `ruff` clean;
+`check_provenance_honesty` and `check_spec_index` pass. New tests cover the `HandoffBreakEven` contract,
+the `safety_margin` guard, `plan_kv` provenance, and the input validation.
+
+**Alternatives rejected.** Reusing `TierBreakEven` for the handoff and merely renaming fields (it still
+carries block-shaped capacity fields that do not apply to a WAN hop); leaving `plan_kv` provenance as an
+owner-side convention (the repository rule is "measured or labelled", so it must be a parameter).

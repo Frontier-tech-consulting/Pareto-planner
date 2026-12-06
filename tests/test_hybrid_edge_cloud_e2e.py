@@ -28,6 +28,7 @@ import pytest
 
 from paretoplanner.edge import edge_to_cloud_strategy
 from paretoplanner.runtime import (
+    USABLE_VRAM_FRACTION,
     KVBlockSpec,
     blocks_per_gpu,
     handoff_break_even,
@@ -91,10 +92,10 @@ LAPTOP = Tier("laptop", "apple/m4-pro", "Apple M4 Pro (MLX/Metal)", 0.75,
               0.0, 0.0, 512.0, 3.0, 35.0, 0.10)
 #: Host-RAM link (PCIe Gen4/Gen5) and sustained NVMe per generation. NVMe is *not* the host link.
 CLOUD_GENERATIONS = (
-    Tier("cloud-l4", "nvidia/ada-l4", "NVIDIA L4 (Ada, sm_89)", 0.90, 256.0, 25.0, 2000.0, 3.5, 0.0, 0.0),
-    Tier("cloud-a100", "nvidia/ampere-a100-40gb", "NVIDIA A100-40GB (Ampere, sm_80)", 0.90, 512.0, 25.0, 4000.0, 3.5, 0.0, 0.0),
-    Tier("cloud-h100", "nvidia/hopper-h100-sxm", "NVIDIA H100-SXM (Hopper, sm_90)", 0.90, 1024.0, 50.0, 8000.0, 7.0, 0.0, 0.0),
-    Tier("cloud-b200", "nvidia/blackwell-b200", "NVIDIA B200 (Blackwell, sm_100)", 0.90, 2048.0, 50.0, 16000.0, 7.0, 0.0, 0.0),
+    Tier("cloud-l4", "nvidia/ada-l4", "NVIDIA L4 (Ada, sm_89)", USABLE_VRAM_FRACTION, 256.0, 25.0, 2000.0, 3.5, 0.0, 0.0),
+    Tier("cloud-a100", "nvidia/ampere-a100-40gb", "NVIDIA A100-40GB (Ampere, sm_80)", USABLE_VRAM_FRACTION, 512.0, 25.0, 4000.0, 3.5, 0.0, 0.0),
+    Tier("cloud-h100", "nvidia/hopper-h100-sxm", "NVIDIA H100-SXM (Hopper, sm_90)", USABLE_VRAM_FRACTION, 1024.0, 50.0, 8000.0, 7.0, 0.0, 0.0),
+    Tier("cloud-b200", "nvidia/blackwell-b200", "NVIDIA B200 (Blackwell, sm_100)", USABLE_VRAM_FRACTION, 2048.0, 50.0, 16000.0, 7.0, 0.0, 0.0),
 )
 
 #: Models: an on-device SLM, an edge draft (same architecture on laptop and cloud), and a server
@@ -195,7 +196,9 @@ def test_reason_model_feasibility_across_gpu_generations():
     feasible = {}
     for tier in CLOUD_GENERATIONS:
         target = get(tier.target_key)
-        blocks, reason = blocks_per_gpu(spec, target.mem_capacity_gb, w, usable_vram_fraction=0.9)
+        blocks, reason = blocks_per_gpu(
+            spec, target.mem_capacity_gb, w, usable_vram_fraction=USABLE_VRAM_FRACTION
+        )
         feasible[tier.name] = (blocks, reason)
     assert feasible["cloud-l4"] == (0, "vram_oom")
     assert feasible["cloud-a100"] == (0, "vram_oom")
@@ -258,7 +261,7 @@ def test_handoff_rejects_cross_architecture_escalation():
         wan_transfer_gbps=PHONE.wan_gbps, server_prefill_tok_s=8000.0,
     )
     assert verdict.reason == "incompatible_kv_geometry"
-    assert verdict.worth_spilling is False
+    assert verdict.worth_handoff is False
 
 
 def test_handoff_same_model_flips_on_wan_bandwidth():
@@ -277,9 +280,10 @@ def test_handoff_same_model_flips_on_wan_bandwidth():
     )
     assert slow.reason == "not_worth_spilling"
     assert fast.reason == "worth_spilling"
+    assert slow.worth_handoff is False and fast.worth_handoff is True
     # 640 tokens / 16 = 40 blocks * 2097152 B = 0.0839 GB; /0.1 GB/s = 838 ms; /5 GB/s = 16.8 ms.
-    assert slow.transfer_ms_per_block == pytest.approx(838.86, rel=1e-3)
-    assert fast.transfer_ms_per_block == pytest.approx(16.78, rel=1e-2)
+    assert slow.transfer_ms == pytest.approx(838.86, rel=1e-3)
+    assert fast.transfer_ms == pytest.approx(16.78, rel=1e-2)
 
 
 def test_edge_to_cloud_blended_frontier_prices_the_cascade():
