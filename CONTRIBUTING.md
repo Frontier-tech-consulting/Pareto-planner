@@ -38,6 +38,7 @@ Live-silicon tests are opt-in and never run by default:
 | `PARETO_FIREWORKS_TESTS=1` | Fireworks serverless latency probe |
 | `PARETO_AMD_SSH=user@host` | AMD ROCm probe over SSH |
 | `PARETO_AMD_TARGET=amd/cdna3-mi300x` | which AMD preset the SSH probe asserts |
+| `PARETO_PROBE_TESTS=1` | the real-probe end-to-end simulation (host + iPhone + Modal L4/A100), budget-guarded < $2 |
 
 ## What a reviewable change looks like
 

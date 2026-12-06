@@ -21,6 +21,7 @@ from paretoplanner.targets.isa import ISA, DeviceClass, ISATarget, MemKind
 _NVIDIA_SPECS = "https://www.nvidia.com/en-us/data-center/"
 _AMD_SPECS = "https://www.amd.com/en/products/accelerators/instinct.html"
 _APPLE_SPECS = "https://www.apple.com/mac/"
+_APPLE_MOBILE_SPECS = "https://www.apple.com/iphone/"
 _INTEL_SPECS = "https://www.intel.com/content/www/us/en/products/details/discrete-gpus.html"
 _QUALCOMM_SPECS = "https://www.qualcomm.com/products/mobile/snapdragon"
 
@@ -186,6 +187,23 @@ _APPLE: tuple[ISATarget, ...] = (
         mem_capacity_gb=64.0,
         power_w=90.0,
         source=_APPLE_SPECS,
+    ),
+    ISATarget(
+        vendor="apple",
+        family="a18",
+        slug="pro",
+        isa=ISA.METAL,
+        device_class=DeviceClass.MOBILE,
+        mem_kind=MemKind.UNIFIED,
+        peak_flops={"fp16": 2.1e12, "fp32": 1.05e12},
+        mem_bandwidth_gbs=60.0,
+        mem_capacity_gb=8.0,
+        power_w=5.0,
+        status=EvidenceStatus.ARCH_READY,
+        source=_APPLE_MOBILE_SPECS,
+        notes="iPhone-class. MLX (mlx-swift) targets the GPU through Metal; one 8 GB unified "
+        "pool is shared with the OS, so usable KV is far below 8 GB. arch_ready: no measured "
+        "MLX-on-iPhone path exists in this repo.",
     ),
 )
 

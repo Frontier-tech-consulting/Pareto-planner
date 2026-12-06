@@ -24,14 +24,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from paretoplanner.runtime.kv_cache import USABLE_VRAM_FRACTION as VRAM_USABLE_FRACTION
 from paretoplanner.simulate.quant import get_quant_format
 from paretoplanner.targets.backends import DType, QuantId, RuntimeBackend
 from paretoplanner.targets.isa import ISATarget
 from paretoplanner.workload import ModelArchSpec
 
-#: Fraction of accelerator memory reserved as usable for weights + KV cache
-#: (remaining 10% covers activations, CUDA/ROCm context, and allocator fragmentation).
-VRAM_USABLE_FRACTION = 0.90
+# ``VRAM_USABLE_FRACTION`` is imported from :mod:`paretoplanner.runtime.kv_cache` (single source of
+# truth, Spec 13 §14 open Q3) so the roofline and the KV oracle can never drift.
 
 #: Conservative modelled p95/p50 spread ratios (labelled in assumptions).
 TTFT_P95_MULTIPLIER = 1.25

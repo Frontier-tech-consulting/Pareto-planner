@@ -57,6 +57,16 @@ probe-vulkan = ["wgpu>=0.15"]
 # Cloud-API probe (tools/probe_fireworks.py): a plain HTTPS client, not a local
 # device SDK, so it is declared separately from the silicon probes above.
 probe-cloud = ["requests>=2.32"]
+# KV tiering / offload integrations (Spec 13, slice S2). Optional and engine-side:
+#   lmcache — engine-independent KV cache daemon + vLLM/SGLang connectors
+#   nixl    — point-to-point KV transport (RDMA/NVLink/NVMe)
+# The runtime oracle is pure arithmetic and needs none of these; installed only when a
+# deployment offloads KV. Without them, runtime.integrations reports *_AVAILABLE = False
+# and still emits the vendor config surface.
+kv-offload = [
+    "lmcache>=0.5,<0.6",
+    "nixl>=1.5,<2",
+]
 
 [project.scripts]
 paretoplanner = "paretoplanner.planner.cli:main"
