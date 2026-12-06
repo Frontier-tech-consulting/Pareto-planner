@@ -119,13 +119,13 @@ def prefill_tok_s(target, arch, quant: QuantId) -> float | None:
 
 
 # ------------------------------------------------------------------------------------------------
-# Always-on: the host probe must return real, non-trivial measurements
+# Opt-in (PARETO_PROBE_TESTS=1): the host probe must return real, non-trivial measurements
 # ------------------------------------------------------------------------------------------------
 
 
 @pytest.mark.skipif(
-    not ON_APPLE_SILICON,
-    reason="live Apple-silicon host probe; runs on the M-series dev machine, skipped on CI",
+    not (PROBE_TESTS and ON_APPLE_SILICON),
+    reason="live Apple-silicon host probe; opt-in via PARETO_PROBE_TESTS=1 on an M-series Mac",
 )
 def test_host_probe_returns_real_measured_values():
     report = probe_host()

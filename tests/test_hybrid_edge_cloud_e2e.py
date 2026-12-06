@@ -92,10 +92,14 @@ LAPTOP = Tier("laptop", "apple/m4-pro", "Apple M4 Pro (MLX/Metal)", 0.75,
               0.0, 0.0, 512.0, 3.0, 35.0, 0.10)
 #: Host-RAM link (PCIe Gen4/Gen5) and sustained NVMe per generation. NVMe is *not* the host link.
 CLOUD_GENERATIONS = (
-    Tier("cloud-l4", "nvidia/ada-l4", "NVIDIA L4 (Ada, sm_89)", USABLE_VRAM_FRACTION, 256.0, 25.0, 2000.0, 3.5, 0.0, 0.0),
-    Tier("cloud-a100", "nvidia/ampere-a100-40gb", "NVIDIA A100-40GB (Ampere, sm_80)", USABLE_VRAM_FRACTION, 512.0, 25.0, 4000.0, 3.5, 0.0, 0.0),
-    Tier("cloud-h100", "nvidia/hopper-h100-sxm", "NVIDIA H100-SXM (Hopper, sm_90)", USABLE_VRAM_FRACTION, 1024.0, 50.0, 8000.0, 7.0, 0.0, 0.0),
-    Tier("cloud-b200", "nvidia/blackwell-b200", "NVIDIA B200 (Blackwell, sm_100)", USABLE_VRAM_FRACTION, 2048.0, 50.0, 16000.0, 7.0, 0.0, 0.0),
+    Tier("cloud-l4", "nvidia/ada-l4", "NVIDIA L4 (Ada, sm_89)", USABLE_VRAM_FRACTION,
+         256.0, 25.0, 2000.0, 3.5, 0.0, 0.0),
+    Tier("cloud-a100", "nvidia/ampere-a100-40gb", "NVIDIA A100-40GB (Ampere, sm_80)",
+         USABLE_VRAM_FRACTION, 512.0, 25.0, 4000.0, 3.5, 0.0, 0.0),
+    Tier("cloud-h100", "nvidia/hopper-h100-sxm", "NVIDIA H100-SXM (Hopper, sm_90)",
+         USABLE_VRAM_FRACTION, 1024.0, 50.0, 8000.0, 7.0, 0.0, 0.0),
+    Tier("cloud-b200", "nvidia/blackwell-b200", "NVIDIA B200 (Blackwell, sm_100)",
+         USABLE_VRAM_FRACTION, 2048.0, 50.0, 16000.0, 7.0, 0.0, 0.0),
 )
 
 #: Models: an on-device SLM, an edge draft (same architecture on laptop and cloud), and a server
@@ -186,7 +190,12 @@ def test_laptop_draft_fits_but_is_tighter_than_the_phone_budget():
         usable_vram_fraction=tier.usable_fraction,
     )
     assert reason == "fits_in_vram"
-    assert max_concurrent_sequences(blocks, SEQ_TOKENS, block_size=spec.block_size) >= 1
+    # Hand calc: (0.75*24 - 8) GB = 10 GB / 2097152 B = 4768 blocks; / 40 blocks-per-seq = 119.
+    admitted = max_concurrent_sequences(blocks, SEQ_TOKENS, block_size=spec.block_size)
+    assert blocks == 4768
+    assert admitted == 119
+    # The laptop budget is tighter than the phone's (119 vs 762 sequences).
+    assert admitted < 762
 
 
 def test_reason_model_feasibility_across_gpu_generations():

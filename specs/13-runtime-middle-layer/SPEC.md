@@ -119,7 +119,7 @@ The parameters to evaluate, and how each is evaluated:
 | `handoff_state_bytes` | bytes | SLM KV footprint of the shared prefix | What actually moves on escalation |
 | `wan_transfer_gbps` / `wan_rtt_ms` | GB/s / ms | S2.2 `WanLink` (measured or `vendor_claim`) | Handoff latency floor |
 | `wan_usd_per_gb` | USD/GB | S2.2 `WanLink` | Handoff cost |
-| `server_prefill_saved_ms` | ms | `block_size / server_prefill_tok_s * 1000` | Recompute avoided by reuse |
+| `server_prefill_saved_ms` | ms | `prefix_tokens / server_prefill_tok_s * 1000` | Recompute avoided by reuse |
 | `handoff_worth_it` | flag | `transfer_ms < server_prefill_saved_ms` | Hand off vs re-prefill |
 | `tp_degree` / `dp_degree` / `cp_degree` | int | server parallelism | KV sharded / replicated / sequence-split |
 | `delegation_fraction` | ratio | `1 - escalation_rate` | Share the SLM finishes locally |
@@ -449,7 +449,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 Provenance = Literal["unverified", "arch_ready", "modelled", "vendor_claim", "measured"]
-FeasibilityReason = Literal[
+KVFeasibilityReason = Literal[
     "fits_in_vram", "vram_oom", "worth_spilling", "not_worth_spilling",
     "tier_smaller_than_one_block", "incompatible_kv_geometry",
 ]
@@ -496,7 +496,7 @@ class TierBreakEven:
     break_even_gbps: float
     safety_margin: float
     worth_spilling: bool
-    reason: FeasibilityReason
+    reason: KVFeasibilityReason
     provenance: Provenance = "modelled"
 
 
@@ -519,7 +519,7 @@ class HandoffBreakEven:
     break_even_gbps: float
     safety_margin: float
     worth_handoff: bool
-    reason: FeasibilityReason
+    reason: KVFeasibilityReason
     link_name: str = "wan-edge-to-server"
     provenance: Provenance = "modelled"
 
@@ -536,7 +536,7 @@ def blocks_per_gpu(
     weights_gb: float,
     *,
     usable_vram_fraction: float = 0.9,
-) -> tuple[int, FeasibilityReason]:
+) -> tuple[int, KVFeasibilityReason]:
     """Fit blocks inside usable_vram_fraction * vram_capacity_gb - weights_gb; named reason on failure."""
 
 
@@ -557,13 +557,43 @@ def tier_break_even(
     provenance: Provenance = "modelled",
 ) -> TierBreakEven:
     """worth_spilling iff the tier holds >= 1 block and transfer_ms * margin < prefill_saved_ms."""
+
+
+@dataclass(frozen=True)
+class KVPlan:
+    """The oracle's answer for one (spec, target, workload) tuple."""
+
+    spec: KVBlockSpec
+    blocks_per_gpu: int
+    feasibility: KVFeasibilityReason
+    kv_footprint_gb: float
+    max_concurrent_sequences: int
+    tiers: tuple[TierBreakEven, ...] = ()
+    provenance: Provenance = "modelled"
+
+
+def plan_kv(
+    spec: KVBlockSpec,
+    *,
+    vram_capacity_gb: float,
+    weights_gb: float,
+    seq_len: int,
+    batch: int = 1,
+    tiers: tuple[tuple[str, float, float], ...] = (),
+    prefill_tok_s: float | None = None,
+    usable_vram_fraction: float = 0.9,
+    safety_margin: float = 1.0,
+    provenance: Provenance = "modelled",
+) -> KVPlan:
+    """Assemble the full oracle answer; forwards provenance to every tier verdict."""
 ```
 
 `paretoplanner.runtime` exports `KVBlockSpec`, `TierBreakEven`, `HandoffBreakEven`, `KVPlan`,
-`kv_footprint_gb`, `blocks_per_gpu`, `max_concurrent_sequences`, `tier_break_even`, `handoff_break_even`,
-and `plan_kv`. The package also re-exports the optional vendor config translators from
-`runtime/integrations.py` (`lmcache_*`, `kvbm_env`, `nixl_transport`, `describe_integrations`); those
-emit config surfaces only — no scheduler, no allocation, and no I/O is exported.
+`KVFeasibilityReason`, `Provenance`, `USABLE_VRAM_FRACTION`, `kv_footprint_gb`, `blocks_per_gpu`,
+`max_concurrent_sequences`, `tier_break_even`, `handoff_break_even`, and `plan_kv`. It also re-exports
+the optional vendor config translators from `runtime/integrations.py` (`lmcache_*`, `kvbm_env`,
+`nixl_transport`, `describe_integrations`, `NixlTransport`, and the `*_AVAILABLE` flags); those emit
+config surfaces only — no scheduler, no allocation, and no I/O is exported.
 
 ```python
 def handoff_break_even(

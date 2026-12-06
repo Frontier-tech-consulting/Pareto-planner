@@ -40,15 +40,17 @@ def probe_apple_host() -> dict:
         import mlx.core as mx
 
         info = dict(mx.device_info())
-        memory_size = info.get("memory_size", 0)
-        working_set = info.get("max_recommended_working_set_size", 0)
+        memory_size = info.get("memory_size")
+        working_set = info.get("max_recommended_working_set_size")
         out["mlx_available"] = True
         out["device_name"] = info.get("device_name", "")
         out["architecture"] = info.get("architecture", "")
-        out["memory_size_gb"] = round(memory_size / 1e9, 2)
-        out["gpu_working_set_gb"] = round(working_set / 1e9, 2)
-        # Only a real memory size yields a usable fraction; otherwise None, never 0.0 or 1.0.
-        out["usable_fraction_measured"] = round(working_set / memory_size, 4) if memory_size else None
+        # Missing keys report None, never a fabricated 0.0 (no silent defaults).
+        out["memory_size_gb"] = round(memory_size / 1e9, 2) if memory_size else None
+        out["gpu_working_set_gb"] = round(working_set / 1e9, 2) if working_set else None
+        out["usable_fraction_measured"] = (
+            round(working_set / memory_size, 4) if memory_size and working_set else None
+        )
         out["unified_bandwidth_gbs"] = _mlx_bandwidth_gbs()
     except Exception as exc:  # pragma: no cover - mlx is an optional probe extra
         out["mlx_available"] = False

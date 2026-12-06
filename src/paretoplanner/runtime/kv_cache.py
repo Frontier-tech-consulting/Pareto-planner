@@ -244,6 +244,8 @@ def kv_footprint_gb(
     """
     if batch < 0:
         raise ValueError(f"batch must be >= 0, got {batch!r}")
+    if seq_len < 0:
+        raise ValueError(f"seq_len must be >= 0, got {seq_len!r}")
     if paged_block_aligned:
         return batch * spec.blocks_for(seq_len) * spec.gb_per_block
     return batch * seq_len * spec.kv_bytes_per_token / _BYTES_PER_GB

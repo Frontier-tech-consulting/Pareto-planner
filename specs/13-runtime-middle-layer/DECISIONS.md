@@ -214,20 +214,39 @@ findings below. Every finding is triaged; the code and the spec now match.
 
 | # | Finding | Verdict | Action |
 |---|---|---|---|
-| 1 | `test_real_probe_e2e.py::test_host_probe_returns_real_measured_values` runs unconditionally and asserts `chip == "Apple M4"`, so `pytest -q` fails on Linux CI (`ubuntu-latest`) | **ACCEPT** | Gate with `skipif(not ON_APPLE_SILICON)`; assert `chip.startswith("Apple M")` |
+| 1 | `test_real_probe_e2e.py::test_host_probe_returns_real_measured_values` runs unconditionally and asserts `chip == "Apple M4"`, so `pytest -q` fails on Linux CI (`ubuntu-latest`) | **ACCEPT** | Gate with `skipif(not (PROBE_TESTS and ON_APPLE_SILICON))` — opt-in, per CONTRIBUTING's live-test rule; assert `chip.startswith("Apple M")` |
 | 2 | `tools/probe_nvidia_modal.py` computes `vram_gb` with `1024**3` (GiB), violating §10 SI-GB | **ACCEPT** | Divide by `1e9`; drop the reverse conversion in the test |
 | 3 | `handoff_break_even` returns prefix-level ms in `*_per_block` fields and a `0.0` capacity placeholder | **ACCEPT** | New `HandoffBreakEven`; §9 amended (this entry) |
 | 4 | `handoff_break_even` omits the `safety_margin >= 1.0` guard that `tier_break_even` has | **ACCEPT** | Add the guard |
 | 5 | `plan_kv`/`KVPlan` carry no `provenance` | **ACCEPT** | Add the field/argument and forward it |
 | 6 | `blocks_per_gpu` / `tier_break_even` / `max_concurrent_sequences` do not reject impossible inputs | **ACCEPT** | Validate `vram_capacity_gb > 0`, `weights_gb >= 0`, `tier_capacity_gb >= 0`, `seq_len >= 0` |
 | 7 | `test_hybrid_edge_cloud_e2e.py` re-declares `0.9`/`0.90` | **ACCEPT** | Import `USABLE_VRAM_FRACTION` |
-| 8 | `tools/probe_host.py` silently falls back to `or 0` / `or 1` | **ACCEPT** | Report `None` when a value is unreadable |
+| 8 | `tools/probe_host.py` silently falls back to `or 0` / `or 1` | **ACCEPT** | Report `None` for `ram_gb`, `usable_fraction_measured`, `memory_size_gb`, and `gpu_working_set_gb` when unreadable |
 | 9 | `integrations.py:lmcache_env` does not validate `l1_size_gb` | **ACCEPT** | Raise on `l1_size_gb <= 0` |
-| 10 | `test_real_probe_e2e.py` uses the magic number `DRAFT.params_b * 1.0` | **ACCEPT** | Reuse `w_draft` from the quant format |
+| 10 | `test_real_probe_e2e.py` uses the magic number `DRAFT.params_b * 1.0`; `test_hybrid_edge_cloud_e2e.py::test_laptop_draft_fits_but_is_tighter_than_the_phone_budget` asserts only `>= 1` with no hand calc | **ACCEPT** | Reuse `w_draft` from the quant format; add the hand calc (`4768` blocks / `119` sequences) |
 | 11 | `runtime/__init__.py` exports integration symbols beyond §9 | **ACCEPT** | Document the re-exports in §9 |
 | 12 | `ruff` "cannot be verified from the diff" | **REJECT** | Not a code finding; `ruff check src tests tools` was run and is clean |
 
-**Evidence after the fixes.** `uv run pytest` → 303 passed, 16 skipped; `ruff` clean;
+**Second pass (`gemini-4-hydrogen`, high reasoning, same day).** A re-review of the fixed revision found
+the remaining drift below; all of it is fixed here:
+
+- **§9 name drift.** The spec's §9 contract used `FeasibilityReason` while the code exports
+  `KVFeasibilityReason`; §9 now uses `KVFeasibilityReason` throughout.
+- **§9 missing contract.** `KVPlan` and `plan_kv` were only named in prose; both are now in §9's
+  Python block, with the `provenance` field/argument.
+- **§9 export list.** §9 now lists every symbol `runtime/__init__.py` exports (`KVFeasibilityReason`,
+  `Provenance`, `USABLE_VRAM_FRACTION`, `NixlTransport`, and the `*_AVAILABLE` flags included).
+- **§2a formula typo.** `server_prefill_saved_ms` was written `block_size / server_prefill_tok_s * 1000`;
+  corrected to `prefix_tokens / server_prefill_tok_s * 1000` (whole-prefix semantics).
+- **`kv_footprint_gb` edge case.** A negative `seq_len` with `paged_block_aligned=False` returned a
+  negative float; it now raises `ValueError`.
+- **Host probe gated opt-in.** `test_host_probe_returns_real_measured_values` now runs only with
+  `PARETO_PROBE_TESTS=1` on Apple Silicon, so a default `pytest -q` never writes the 1 GiB NVMe probe
+  file or requires `mlx`.
+- **Laptop hand calc.** `test_laptop_draft_fits_but_is_tighter_than_the_phone_budget` now asserts the
+  exact `4768` blocks / `119` sequences and that it is tighter than the phone's `762`.
+
+**Evidence after the fixes.** `uv run pytest` → 302 passed, 17 skipped (the host probe is now opt-in); `ruff` clean;
 `check_provenance_honesty` and `check_spec_index` pass. New tests cover the `HandoffBreakEven` contract,
 the `safety_margin` guard, `plan_kv` provenance, and the input validation.
 
