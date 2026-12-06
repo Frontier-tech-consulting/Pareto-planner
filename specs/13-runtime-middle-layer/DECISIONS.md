@@ -1,0 +1,186 @@
+# DECISIONS — Spec 13, runtime & middle layer (slice S2)
+
+Append-only. Each entry: date, decision, rationale, alternatives rejected.
+
+## 2026-12-05 — spec number is 13
+
+**Decision.** The S2 slice (S2.1–S2.4) is specified as **Spec 13**, not 04.
+
+**Rationale.** The ladder's `04`–`11` are the planned Wave-1 layers and `00-core/DECISIONS.md` #18
+reserves `12` for the TRT-LLM serving adapter. `tools/check_spec_index.py` enforces unique ids across
+the live and roadmap tables, so the slice takes the next free id, `13`. This indexes the spec without
+renumbering the roadmap or editing the `04`/`06` references elsewhere.
+
+**Alternatives rejected.** `04` (collides with the grammar-decoding roadmap row and the "Specs 04/06"
+quality-suite reference); `12` (reserved for TRT-LLM); a non-numeric id such as `S2` (breaks the
+numeric ladder convention the index checker is written against).
+
+---
+
+## 2026-12-05 — architecture authored by `gemini-4-neon`, then verified
+
+**Decision.** The architecture (§2–§9: the memory-economics-oracle framing, the four Mermaid diagrams,
+the input/output/hyperparameter tables, the module contract) was authored by `gemini-4-neon` (AI Studio
+transport, `GEMINI_API_KEY`) from the ticket, the sibling S2 tickets, and the framework contract. The
+model's numbers were then verified by hand against the repository formula before landing.
+
+**Rationale.** The owner asked for `gemini-4-neon` to write the architecture. Its worked path reproduces
+exactly against `ModelArchSpec.kv_bytes_per_token = 2*L*H_kv*d_head*(kv_bits/8)`:
+
+| Quantity | Model output | Hand check | Verdict |
+|---|---|---|---|
+| `kv_bytes_per_token` (L32, Hkv8, d128, fp16) | `131 072 B` | `2*32*8*128*2 = 131 072` | ✅ |
+| `bytes_per_block` (block 16) | `2 097 152 B` | `131 072*16` | ✅ |
+| VRAM KV budget (24 GB, 16 GB weights, 0.9) | `5.6 GB → 2670 blocks` | `0.9*24-16 = 5.6` | ✅ |
+| `max_concurrent_sequences` (4 k ctx) | `10` | `floor(2670/256)` | ✅ |
+| `prefill_saved_ms` (256 blocks @ 40 k tok/s) | `102.40 ms` | `256*0.4` | ✅ |
+| RAM `transfer_ms` (25 GB/s) | `21.47 ms` | `256*0.002097152/25*1000` | ✅ |
+| NVMe `transfer_ms` (3.5 GB/s) | `153.39 ms` | `256*0.002097152/3.5*1000` | ✅ |
+
+**Alternatives rejected.** Landing the model output verbatim (it used `_count`/`_elements` field
+suffixes that conflict with the repo's unit-in-name rule and drifted from the ticket's symbol names);
+re-deriving the architecture without the model (the owner asked for it, and the diagrams are the
+deliverable).
+
+---
+
+## 2026-12-05 — review triage
+
+| # | Finding (from the authored architecture, re-read against the repo) | Verdict | Rationale / action |
+|---|---|---|---|
+| 1 | Model named fields `num_layers_count`, `head_dim_elements`, `blocks_per_gpu` returns a tuple | **ACCEPT (adjusted)** | Kept the ticket's names (`num_layers`, `num_kv_heads`, `head_dim`, `block_size`, `kv_bits`) and the `_bytes`/`_gb`/`_blocks` unit suffixes; `blocks_per_gpu` returns `(int, FeasibilityReason)` so the rejection reason travels with the number |
+| 2 | Model used `usable_vram_fraction = 0.9` as a local default | **ACCEPT (adjusted)** | Reused from `simulate/roofline.VRAM_USABLE_FRACTION`; the spec forbids a second copy (§10, open question 3) |
+| 3 | Model's `kv_footprint_gb` defaulted to block-aligned | **ACCEPT** | Kept, with an explicit `paged_block_aligned: bool = True` argument — the ticket's `kv_footprint_gb(seq_len, batch)` is the aligned case |
+| 4 | Model proposed `break_even_gbps` | **ACCEPT** | Added to the output contract: it is the single number that tells an operator how fast a tier must be, and it makes the flip testable by changing one input |
+| 5 | Model's `safety_margin` default `1.0` in the signature, `1.15` in the tables | **ACCEPT (resolved)** | Signature default `1.0` (pure arithmetic); `1.15` is the *modelled* planning default the caller passes. Documented in §7(c) |
+| 6 | Model implied the oracle owns the block manager / eviction | **REJECT** | Out of scope per the ticket ("this is the arithmetic the planner prices, not a runtime"). §3 states no allocation/eviction is implemented; the state diagram is the *priced* lifecycle |
+| 7 | Model's sequence diagram labelled a phone NPU and a rack in one run | **ACCEPT (clarified)** | Kept as the two-endpoints illustration but stated explicitly that no vendor branch exists — same equations, different tier inputs |
+| 8 | Model added a `vram_transfer_gbps` hyperparameter | **DEFER** | VRAM read bandwidth is already `ISATarget.mem_bandwidth_gbs`; a separate field risks drift. Recorded as a hyperparameter for clarity only, sourced from the target |
+| 9 | Model proposed a `provenance` field on `TierBreakEven` | **ACCEPT** | Matches the repo's trust lattice; every oracle output carries its provenance so a modelled tier verdict cannot enter a measured frontier |
+| 10 | Model's gate list was prose, not a table | **ACCEPT (reformatted)** | Rewritten as the four `G-kv-*` gates in §11, matching the house gate-table style the index checker parses |
+
+**Open, carried into §14:** tier-bandwidth home (S2.2 `DataNode`/`WanLink` vs the target), `block_size`
+as workload knob vs target default, and whether `simulate/roofline` imports `usable_vram_fraction` from
+the oracle. All three are resolved by the S2.1 landing commit, not by this spec.
+
+---
+
+## 2026-12-05 — delegation aim added (owner scope), 5th gate
+
+**Decision.** Spec §2a now states the module's purpose as the owner framed it: decide how much of a
+request a small specialised model on the edge can finish, and how much must escalate to a server
+reasoning model for the extended thinking trace. The cross-model handoff is expressed as one more
+`tier_break_even` — the edge device is a tier, the WAN is the link, reuse is legal only when the KV
+geometry and `kv_bits` match. A `handoff_break_even()` function and a fifth gate (`G-kv-handoff`) were
+added, and the index gate count moved `4 gates` → `5 gates`.
+
+**Rationale.** This is the product decision the module exists to serve. Framing it as a tier move reuses
+the exact S2.1 arithmetic instead of inventing a second cost model, and the `kv_bits`/geometry guard
+encodes the repository invariant that a reused block must have been produced under the same settings.
+
+**Alternatives rejected.** A separate "cascade spec" (the handoff is the same break-even; a second
+module would duplicate the arithmetic and split provenance); raw cross-architecture KV transfer as the
+default (illegal for different `num_layers`/`num_kv_heads`/`head_dim`, so the default is recompute with
+reuse as the legal exception).
+
+---
+
+## 2026-12-05 — references added, papers mapped to parameters/benchmarks/algorithms
+
+**Decision.** Added [`REFERENCES.md`](REFERENCES.md): 27 papers found with the `alphaxiv` skill, each
+mapped to the ticket it justifies (S2.1 #3, S2.2 #4, S2.3 #5), the parameter it fixes, the benchmark
+shape to simulate, and the algorithm to implement. Spec §15 links it; tickets #3/#4/#5 carry the
+per-ticket tables.
+
+**Rationale.** The owner asked for the papers that justify the design selection and for the correct
+parameters, benchmarks, and algorithms. Anchoring each default to a primary source (PagedAttention
+`block_size` 8–16; StreamingLLM sinks; TTKV differential K/V; AceSpec cascade; ML-Triton layout
+encoding; Hexagon-MLIR fusion) removes the "why 16?" and "why this tier?" questions from review.
+
+**Provenance.** Every quoted figure is `vendor_claim` and never enters a `measured` frontier — the
+same rule `tools/check_provenance_honesty.py` enforces. Papers set defaults, choose benchmark shapes,
+and sanity-band our own measurements; they are not evidence.
+
+**Alternatives rejected.** Putting the papers only in ticket comments (they belong with the spec, which
+is the durable artifact); asserting a paper's number as if measured (violates the one non-negotiable
+rule).
+
+---
+
+## 2026-12-05 — hardware-agnostic integration research (seam map)
+
+**Decision.** Added [`docs/research/hardware-agnostic-integration.md`](../../docs/research/hardware-agnostic-integration.md):
+the vendor library map and the eight-seam integration pattern. Spec §16 links it; ticket #5 (S2.3) carries
+the seam table.
+
+**Rationale.** Wrapping vendors is an N×M explosion; wrapping the **seams** the ecosystem has already
+converged on collapses it. The eight seams — graph/IR (StableHLO+PJRT), kernel/DSL (Triton/Gluon, HF
+`kernels`), attention backend, KV transfer/offload (LMCache/KVBM/HiCache), serving (OpenAI-compatible),
+transport (NIXL/RDMA/EFA), routing (EPP), verification — each have a portable contract, so a new vendor
+is one `SeamAdapter`, not an edit to `simulate/`.
+
+**Gaps found in `targets/gpu_adapters.py` / `backends.py`:** Modular MAX/Mojo (now source-available),
+concrete KV-tier connectors (LMCache/KVBM/HiCache), NIXL as a first-class transport, TensorRT-LLM
+(reserved Spec 12), HF `kernels` hub, Triton **Gluon**, Pallas/XLA/IREE/Helion, EPP routing, and an Intel
+path — via OpenVINO/llama.cpp-SYCL, because **IPEX-LLM was archived 2026-01-28**. JetStream was archived
+2026-02-01 (TPU serving is `tpu-inference` now).
+
+**Alternatives rejected.** One adapter per vendor per layer (N×M, drifts); building on IPEX-LLM (archived);
+treating NIXL as a sub-detail of one comm adapter (it is the transport contract).
+
+**Provenance.** The map cites repos and vendor docs only; every figure is `vendor_claim`.
+
+---
+
+## 2026-12-05 — S2.1 implemented (ticket #3 → status:test)
+
+**Decision.** Landed `runtime/kv_cache.py` (pure arithmetic), `runtime/integrations.py` (optional
+LMCache / Dynamo KVBM / NIXL config translators), and `runtime/__init__.py` exports; added the
+`kv-offload` extra to `pyproject.toml`; moved `simulate/roofline.py`'s `VRAM_USABLE_FRACTION` to import
+from the oracle so there is one source of truth.
+
+**Rationale.** The ticket's subtasks and acceptance criteria are met with independent hand-arithmetic
+tests (no value asserted from the code under test). 25 tests across unit / integration / e2e; the e2e
+test asserts the oracle and the roofline reject the same configuration.
+
+**Alternatives rejected.** Putting the vendor config in `kv_cache.py` (keeps the core pure and the
+integrations optional); a second `0.9` literal in the oracle (drift — Spec 13 §14 Q3); a mandatory
+`lmcache`/`nixl` dependency (violates the graceful-degradation rule).
+
+**Evidence.** `pytest -q` green; `ruff` clean; `check_provenance_honesty` + `check_spec_index` pass.
+
+---
+
+## 2026-12-05 — integrative hybrid edge→cloud→Modal test
+
+**Decision.** Added `tests/test_hybrid_edge_cloud_e2e.py` (phone MLX + Apple laptop MLX + Modal across
+L4/A100/H100/B200) and a new `apple/a18-pro` target; generated `docs/research/hybrid-edge-cloud-kv-specs.md`.
+
+**Rationale.** The owner asked to test the actual configuration end to end. The test is offline and
+deterministic (no Modal spend); a single live probe is budget-guarded to < $2 via `estimated_cost_usd`.
+
+**Key findings (asserted).** Host RAM always pays to spill, but **NVMe's verdict flips with the
+generation**: worth spilling on Ada/Ampere (slow prefill) and not on Hopper/Blackwell (fast prefill).
+Cross-architecture escalation (0.5B phone → 70B) is `incompatible_kv_geometry`; same-model edge/cloud
+reuse flips on WAN bandwidth.
+
+**Alternatives rejected.** A live-everything test (breaches the $2 budget, non-deterministic);
+hard-coding the phone as a Qualcomm NPU (the owner's setup is MLX/Metal on Apple silicon).
+
+---
+
+## 2026-12-05 — real probe-driven end-to-end test (measurements, not literals)
+
+**Decision.** Added `tools/probe_host.py` (Apple M4 + connected iPhone), extended
+`tools/probe_nvidia_modal.py` with measured device-memory and host-RAM bandwidth, and added
+`tests/test_real_probe_e2e.py`, which probes the live configuration and computes the KV values from the
+measurements (the `ISATarget` is rebuilt with the measured capacity/bandwidth via `dataclasses.replace`).
+
+**Rationale.** The earlier hybrid test used modelled tier parameters; the owner asked for a real test
+that pings the configuration. The probes measured: Apple M4 92.5 GB/s unified / 2.02 GB/s NVMe / 0.74
+usable; L4 233.6 GB/s (0.78× datasheet); A100-40GB 1373.9 GB/s (0.88× datasheet, `fp8_native=false`).
+
+**Budget.** ~$0.07 per full run; gated by `PARETO_PROBE_TESTS=1` and guarded < $2.
+
+**Alternatives rejected.** Reading a cached probe JSON (the owner rejected cached/modelled values);
+probing the iPhone's bandwidth from the host (not possible — its memory stays `vendor_claim`).

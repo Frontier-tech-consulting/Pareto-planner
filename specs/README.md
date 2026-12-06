@@ -38,6 +38,7 @@ green: the checker owns the gate side, the ticket's acceptance list is the human
 | 01 | [01-triton-kernel-optimizer](01-triton-kernel-optimizer/SPEC.md) | L0 | W1 | IN PROGRESS | 4 gates | [DECISIONS](01-triton-kernel-optimizer/DECISIONS.md) | gemini-4-hydrogen, 2026-12-02, 18 findings |
 | 02 | [02-zml-llmd-benchmark](02-zml-llmd-benchmark/SPEC.md) | L0–L3 | W1 | IN PROGRESS | 12 gates | [DECISIONS](02-zml-llmd-benchmark/DECISIONS.md) | gemini-4-neon, 2026-12-02, 21 findings (GLM-5.4 waived) |
 | 03 | [03-edge-sdk-layer](03-edge-sdk-layer/SPEC.md) | L4 | W1 | IMPLEMENTED (core) | 15/15 ✅ | [DECISIONS](03-edge-sdk-layer/DECISIONS.md) | gemini-4-neon edge review, 2026-12-02, 21 findings — triage in [00-core/DECISIONS.md](00-core/DECISIONS.md) and [SPEC §8a](03-edge-sdk-layer/SPEC.md) |
+| 13 | [13-runtime-middle-layer](13-runtime-middle-layer/SPEC.md) | L1 | W1 | IN PROGRESS | 5 gates | [DECISIONS](13-runtime-middle-layer/DECISIONS.md) | gemini-4-neon, 2026-12-05, 10 findings (slice S2) |
 
 Review artifacts under `docs/reviews/` were removed in the v0.1 cleanup, so the `Gating review` column
 names the review (model, date, findings) and the triage itself lives in the linked `DECISIONS.md`.
