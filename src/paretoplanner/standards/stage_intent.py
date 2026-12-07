@@ -1,9 +1,7 @@
 """The cross-vendor pipeline-stage standard: ``paretoplanner.stage-intent`` v1.
 
-Why this exists
----------------
-Every accelerator runtime names the stages of an inference pipeline differently, and none of them
-publishes a portable vocabulary:
+It publishes a portable vocabulary of the inferrence runtime across the wise variety of chips and
+other framework that are
 
 * HuggingFace ``transformers`` ships a *decoding strategy* enum (``greedy``/``sample``/``beam``) —
   it answers "how are tokens chosen", not "which stage of the pipeline is running".
@@ -11,6 +9,7 @@ publishes a portable vocabulary:
   moved between the v0 and v1 engines.
 * NVIDIA TensorRT-LLM's ``LlmRequestType`` exposes ``CONTEXT``/``GENERATION`` — the closest match,
   but two members out of five, and reachable only through a compiled NVIDIA-only runtime.
+
 * ZML is a compiler (StableHLO/PJRT) and has no pipeline vocabulary; ONNX Runtime's
   ``ExecutionProvider`` enumerates *devices*, which is what ``RuntimeBackend`` already models.
 
