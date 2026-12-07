@@ -123,6 +123,10 @@ class KernelBackendSpec(BaseModel):
     key: str = Field(min_length=1)
     pip_package: str = Field(min_length=1)
     import_name: str = Field(min_length=1)
+    #: Installed distribution to verify, when several packages share one import name.
+    #: ``flash-attn`` and ``flash-attn-4`` both import as ``flash_attn``, so ``find_spec`` alone
+    #: cannot tell them apart; the distribution metadata can.
+    distribution: str | None = None
     stage_symbols: Mapping[StageIntent, tuple[str, ...]] = Field(default_factory=dict)
     requires_isas: tuple[ISA, ...] = ()
     min_compute_capability: tuple[int, int] | None = None
@@ -147,6 +151,7 @@ _FLASH_ATTN_4 = KernelBackendSpec(
     key="flash-attn-4",
     pip_package="flash-attn-4",
     import_name="flash_attn",
+    distribution="flash-attn-4",
     stage_symbols=MappingProxyType(
         {
             StageIntent.PREFILL: ("cute.interface.flash_attn_func",),
@@ -173,6 +178,7 @@ _FLASH_ATTN = KernelBackendSpec(
     key="flash-attn",
     pip_package="flash-attn",
     import_name="flash_attn",
+    distribution="flash-attn",
     stage_symbols=MappingProxyType(
         {
             StageIntent.PREFILL: (
@@ -378,6 +384,124 @@ def stage_symbols_for(backend_key: str, intent: StageIntent) -> tuple[str, ...]:
     return _spec(backend_key).stage_symbols.get(intent, ())
 
 
+def _installed_version(distribution: str) -> str | None:
+    """Version of an installed distribution, or ``None`` when it is not installed.
+
+    Uses ``importlib.metadata`` rather than ``find_spec`` because several packages share one import
+    name (``flash-attn`` and ``flash-attn-4`` both import as ``flash_attn``).
+    """
+    from importlib import metadata
+
+    try:
+        return metadata.version(distribution)
+    except metadata.PackageNotFoundError:
+        return None
+
+
+def has_submodule(
+    backend_key: str,
+    submodule: str,
+    *,
+    finder: Callable[[str], object | None] = importlib.util.find_spec,
+) -> bool:
+    """Whether a declared submodule is importable, without importing it.
+
+    ``hasattr(package, "submodule")`` is only true when the package's ``__init__`` imported that
+    submodule. ``flash_attn/__init__.py`` imports ``flash_attn_interface`` but not ``bert_padding`` or
+    ``cute``, so attribute probing under-reports. ``find_spec`` on the dotted name is the correct
+    question: *can this module be imported at all*.
+
+    Args:
+        backend_key: A key of :data:`KERNEL_BACKENDS`.
+        submodule: Declared submodule path, e.g. ``"bert_padding"``.
+        finder: Module finder (injectable for tests).
+
+    Returns:
+        ``True`` when the dotted module resolves.
+
+    Raises:
+        KeyError: When the backend does not declare that submodule.
+    """
+    spec = _spec(backend_key)
+    declared = kernel_submodules(backend_key)
+    if submodule not in declared:
+        raise KeyError(
+            f"{backend_key!r} does not declare submodule {submodule!r}; declared: "
+            f"{sorted(declared)}"
+        )
+    dotted = spec.import_name if submodule == "__init__" else f"{spec.import_name}.{submodule}"
+    try:
+        return finder(dotted) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def resolve_symbol(
+    backend_key: str,
+    symbol: str,
+    *,
+    target: str | None = None,
+    finder: Callable[[str], object | None] = importlib.util.find_spec,
+    version_lookup: Callable[[str], str | None] = _installed_version,
+    importer: Callable[[str], ModuleType] = importlib.import_module,
+    platform_tag: str | None = None,
+) -> Callable[..., object]:
+    """Import the module that owns ``symbol`` and return the library's own callable.
+
+    A declared symbol may be stage-agnostic (SDPA serves prefill and decode; the FA-4 CuTe entrypoint
+    is the same function for both), so this resolves a *symbol*, not a stage. Stage-specific callers
+    use :func:`resolve_stage_callable`.
+
+    Args:
+        backend_key: A key of :data:`KERNEL_BACKENDS`.
+        symbol: Declared dotted symbol, e.g. ``"bert_padding.unpad_input"``.
+        target: Optional target key; hardware and platform gates apply first.
+        finder: Module finder (injectable for tests).
+        importer: Module importer (injectable for tests).
+        platform_tag: Override the host platform tag (tests).
+
+    Returns:
+        The bound callable.
+
+    Raises:
+        KeyError: When the backend is unknown, or the symbol is not declared for it.
+        KernelBackendUnavailable: When the backend cannot be loaded here.
+        AttributeError: When the module imports but lacks the attribute (a vendor rename).
+        TypeError: When the attribute exists but is not callable.
+    """
+    spec = _spec(backend_key)
+    declared = sorted({s for symbols in spec.stage_symbols.values() for s in symbols})
+    if symbol not in declared:
+        raise KeyError(f"{backend_key!r} does not declare symbol {symbol!r}; declared: {declared}")
+
+    submodule, _, attribute = symbol.rpartition(".")
+    if not submodule:
+        submodule, attribute = "__init__", symbol
+
+    module = load_kernel_submodule(
+        backend_key,
+        submodule,
+        target=target,
+        finder=finder,
+        version_lookup=version_lookup,
+        importer=importer,
+        platform_tag=platform_tag,
+    )
+    try:
+        resolved = getattr(module, attribute)
+    except AttributeError as exc:
+        raise AttributeError(
+            f"{backend_key!r}: {submodule!r} has no attribute {attribute!r} after import; the "
+            "vendor may have renamed it"
+        ) from exc
+    if not callable(resolved):
+        raise TypeError(
+            f"{backend_key!r}: declared symbol {symbol!r} resolved to a non-callable "
+            f"{type(resolved).__name__}"
+        )
+    return resolved
+
+
 class KernelBackendAvailability(BaseModel):
     """Result of probing whether a kernel backend is importable in this environment.
 
@@ -556,6 +680,7 @@ def probe_kernel_backend(
     key: str,
     *,
     finder: Callable[[str], object | None] = importlib.util.find_spec,
+    version_lookup: Callable[[str], str | None] = _installed_version,
     platform_tag: str | None = None,
 ) -> KernelBackendAvailability:
     """Probe whether ``key``'s library is importable here, without importing it.
@@ -593,6 +718,11 @@ def probe_kernel_backend(
     except (ImportError, ValueError):
         found = False
 
+    # Two distributions can share one import name (flash-attn / flash-attn-4). When the spec names a
+    # distribution, its metadata is authoritative: an FA-2 install must never satisfy FA-4.
+    if found and spec.distribution is not None and version_lookup(spec.distribution) is None:
+        found = False
+
     if found:
         return KernelBackendAvailability(
             key=spec.key,
@@ -619,6 +749,7 @@ def load_kernel_backend(
     *,
     target: str | None = None,
     finder: Callable[[str], object | None] = importlib.util.find_spec,
+    version_lookup: Callable[[str], str | None] = _installed_version,
     importer: Callable[[str], ModuleType] = importlib.import_module,
     platform_tag: str | None = None,
 ) -> ModuleType:
@@ -659,7 +790,9 @@ def load_kernel_backend(
             f"host is {platform_tag or host_platform_tag()}",
         )
 
-    probe = probe_kernel_backend(key, finder=finder, platform_tag=platform_tag)
+    probe = probe_kernel_backend(
+        key, finder=finder, version_lookup=version_lookup, platform_tag=platform_tag
+    )
     if not probe.available:
         raise KernelBackendUnavailable("not_installed", spec.key, probe.reason)
 
@@ -801,6 +934,7 @@ def load_kernel_submodule(
     *,
     target: str | None = None,
     finder: Callable[[str], object | None] = importlib.util.find_spec,
+    version_lookup: Callable[[str], str | None] = _installed_version,
     importer: Callable[[str], ModuleType] = importlib.import_module,
     platform_tag: str | None = None,
 ) -> ModuleType:
@@ -848,7 +982,9 @@ def load_kernel_submodule(
             f"host is {platform_tag or host_platform_tag()}",
         )
 
-    probe = probe_kernel_backend(backend_key, finder=finder, platform_tag=platform_tag)
+    probe = probe_kernel_backend(
+        backend_key, finder=finder, version_lookup=version_lookup, platform_tag=platform_tag
+    )
     if not probe.available:
         raise KernelBackendUnavailable("not_installed", spec.key, probe.reason)
 
@@ -866,6 +1002,7 @@ def resolve_stage_callable(
     target: str | None = None,
     symbol_index: int = 0,
     finder: Callable[[str], object | None] = importlib.util.find_spec,
+    version_lookup: Callable[[str], str | None] = _installed_version,
     importer: Callable[[str], ModuleType] = importlib.import_module,
     platform_tag: str | None = None,
 ) -> Callable[..., object]:
@@ -902,34 +1039,15 @@ def resolve_stage_callable(
             f"{backend_key!r} declares no symbol for stage {intent.value!r}; declared stages: "
             f"{sorted(s.value for s in spec.stage_symbols)}"
         )
-    symbol = symbols[symbol_index]
-    # A bare symbol is exported from the package root (FlashInfer re-exports its wrappers there);
-    # a dotted symbol names its own submodule.
-    submodule, _, attribute = symbol.rpartition(".")
-    if not submodule:
-        submodule, attribute = "__init__", symbol
-
-    module = load_kernel_submodule(
+    return resolve_symbol(
         backend_key,
-        submodule,
+        symbols[symbol_index],
         target=target,
         finder=finder,
+        version_lookup=version_lookup,
         importer=importer,
         platform_tag=platform_tag,
     )
-    try:
-        resolved = getattr(module, attribute)
-    except AttributeError as exc:
-        raise AttributeError(
-            f"{backend_key!r}: {submodule!r} has no attribute {attribute!r} after import; the "
-            "vendor may have renamed it"
-        ) from exc
-    if not callable(resolved):
-        raise TypeError(
-            f"{backend_key!r}: declared stage symbol {symbol!r} resolved to a non-callable "
-            f"{type(resolved).__name__}"
-        )
-    return resolved
 
 
 __all__ = [
@@ -944,12 +1062,14 @@ __all__ = [
     "UnavailableReason",
     "WheelPlatform",
     "hardware_supports_backend",
+    "has_submodule",
     "host_platform_tag",
     "kernel_generation_for",
     "kernel_submodules",
     "load_kernel_backend",
     "load_kernel_submodule",
     "resolve_stage_callable",
+    "resolve_symbol",
     "stage_symbols_for",
     "platform_supports_backend",
     "probe_kernel_backend",

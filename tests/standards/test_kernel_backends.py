@@ -231,6 +231,7 @@ def test_load_kernel_backend_gates_hardware_platform_and_install():
             "flash-attn-4",
             target="nvidia/ada-l4",
             finder=lambda _n: object(),
+            version_lookup=lambda _n: "2.8.3",
             importer=lambda _n: fake_module,
         )
     assert hw.value.reason == "hardware_unsupported"
@@ -240,6 +241,7 @@ def test_load_kernel_backend_gates_hardware_platform_and_install():
         load_kernel_backend(
             "flashinfer",
             finder=lambda _n: object(),
+            version_lookup=lambda _n: "2.8.3",
             importer=lambda _n: fake_module,
             platform_tag="macosx_arm64",
         )
@@ -263,6 +265,7 @@ def test_load_kernel_backend_gates_hardware_platform_and_install():
         load_kernel_backend(
             "flashinfer",
             finder=lambda _n: object(),
+            version_lookup=lambda _n: "2.8.3",
             importer=_boom,
             platform_tag="linux_x86_64",
         )
@@ -274,6 +277,7 @@ def test_load_kernel_backend_gates_hardware_platform_and_install():
         "flash-attn-4",
         target="nvidia/blackwell-b200",
         finder=lambda _n: object(),
+        version_lookup=lambda _n: "2.8.3",
         importer=lambda _n: fake_module,
         platform_tag="linux_x86_64",
     )
@@ -329,6 +333,7 @@ def test_resolve_stage_callable_imports_the_real_submodule_and_binds_the_library
         StageIntent.PREPROCESS,
         target="nvidia/ada-l4",
         finder=lambda _n: object(),
+        version_lookup=lambda _n: "2.8.3",
         importer=_importer,
         platform_tag="linux_x86_64",
     )
@@ -341,6 +346,7 @@ def test_resolve_stage_callable_imports_the_real_submodule_and_binds_the_library
         "flash-attn",
         StageIntent.POSTPROCESS,
         finder=lambda _n: object(),
+        version_lookup=lambda _n: "2.8.3",
         importer=_importer,
         platform_tag="linux_x86_64",
     )
@@ -358,6 +364,7 @@ def test_load_kernel_submodule_uses_the_package_root_for_init():
         "flashinfer",
         "__init__",
         finder=lambda _n: object(),
+        version_lookup=lambda _n: "2.8.3",
         importer=_importer,
         platform_tag="linux_x86_64",
     )
@@ -367,10 +374,11 @@ def test_load_kernel_submodule_uses_the_package_root_for_init():
 
 def test_resolve_stage_callable_fails_closed_on_every_gate():
     boom = lambda _n: object()  # noqa: E731
+    ver = lambda _n: "2.8.3"  # noqa: E731 - the distribution the fake finder pretends to find
 
     # No declared symbol for the stage.
     with pytest.raises(KeyError, match="declares no symbol for stage 'etl'"):
-        resolve_stage_callable("flash-attn", StageIntent.ETL, finder=boom)
+        resolve_stage_callable("flash-attn", StageIntent.ETL, finder=boom, version_lookup=ver)
 
     # Hardware gate wins over everything else.
     with pytest.raises(KernelBackendUnavailable) as hw:
@@ -379,6 +387,7 @@ def test_resolve_stage_callable_fails_closed_on_every_gate():
             StageIntent.DECODE,
             target="nvidia/ada-l4",
             finder=boom,
+            version_lookup=ver,
             importer=lambda _n: types.ModuleType("x"),
         )
     assert hw.value.reason == "hardware_unsupported"
@@ -394,6 +403,7 @@ def test_resolve_stage_callable_fails_closed_on_every_gate():
             "flash-attn",
             StageIntent.POSTPROCESS,
             finder=boom,
+            version_lookup=ver,
             importer=_importer,
             platform_tag="linux_x86_64",
         )
@@ -409,6 +419,7 @@ def test_resolve_stage_callable_fails_closed_on_every_gate():
             "flash-attn",
             StageIntent.POSTPROCESS,
             finder=boom,
+            version_lookup=ver,
             importer=_noncallable,
             platform_tag="linux_x86_64",
         )
@@ -446,3 +457,82 @@ def test_kernel_generation_answers_whether_fa3_runs_here():
     # Backends that declare no generations answer None rather than inventing a line.
     assert kernel_generation_for("flashinfer", "nvidia/ada-l4") is None
     assert kernel_generation_for("torch-sdpa", "apple/a18-pro") is None
+
+
+def test_flash_attn_4_is_not_satisfied_by_a_flash_attn_install():
+    """Regression for the FA-4 false positive: one import name, two distributions."""
+    from paretoplanner.standards import KERNEL_BACKENDS, probe_kernel_backend
+
+    fa2, fa4 = KERNEL_BACKENDS["flash-attn"], KERNEL_BACKENDS["flash-attn-4"]
+    assert fa2.import_name == fa4.import_name == "flash_attn"
+    assert fa4.distribution == "flash-attn-4", "FA-4 must be identified by its distribution"
+
+    # `flash_attn` resolves (both packages import under it) but only `flash-attn` is installed.
+    only_fa2 = lambda name: "2.8.3" if name == "flash-attn" else None  # noqa: E731
+    found = lambda _n: object()  # noqa: E731
+
+    assert (
+        probe_kernel_backend(
+            "flash-attn", finder=found, version_lookup=only_fa2, platform_tag="linux_x86_64"
+        ).available
+        is True
+    )
+    assert (
+        probe_kernel_backend(
+            "flash-attn-4", finder=found, version_lookup=only_fa2, platform_tag="linux_x86_64"
+        ).available
+        is False
+    )
+
+    # With flash-attn-4 installed, both resolve.
+    both = lambda _n: "4.0.0b42"  # noqa: E731
+    assert (
+        probe_kernel_backend(
+            "flash-attn-4", finder=found, version_lookup=both, platform_tag="linux_x86_64"
+        ).available
+        is True
+    )
+
+
+def test_has_submodule_asks_find_spec_not_hasattr():
+    """flash_attn/__init__ imports flash_attn_interface but not bert_padding or cute."""
+    from paretoplanner.standards import has_submodule
+
+    requested: list[str] = []
+
+    def _finder(dotted: str):
+        requested.append(dotted)
+        return object() if dotted.endswith("bert_padding") else None
+
+    assert has_submodule("flash-attn", "bert_padding", finder=_finder) is True
+    assert has_submodule("flash-attn", "cute", finder=_finder) is False
+    # It asks about the dotted module, which is the question hasattr cannot answer.
+    assert "flash_attn.bert_padding" in requested
+    with pytest.raises(KeyError, match="does not declare submodule"):
+        has_submodule("flash-attn", "not_a_module", finder=_finder)
+
+
+def test_resolve_symbol_handles_a_stage_agnostic_symbol():
+    """``resolve_stage_callable`` refuses ambiguous symbols; ``resolve_symbol`` resolves them."""
+    from paretoplanner.standards import resolve_symbol
+
+    calls: list[str] = []
+
+    def _importer(dotted: str):
+        calls.append(dotted)
+        module = types.ModuleType(dotted)
+        module.pad_input = lambda h, i, b, s: h
+        return module
+
+    fn = resolve_symbol(
+        "flash-attn",
+        "bert_padding.pad_input",
+        finder=lambda _n: object(),
+        version_lookup=lambda _n: "2.8.3",
+        importer=_importer,
+        platform_tag="linux_x86_64",
+    )
+    assert callable(fn) and calls == ["flash_attn.bert_padding"]
+
+    with pytest.raises(KeyError, match="does not declare symbol"):
+        resolve_symbol("flash-attn", "pad_input", finder=lambda _n: object())
