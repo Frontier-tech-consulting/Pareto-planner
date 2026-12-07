@@ -1,0 +1,69 @@
+# Hybrid edge-to-cloud environment (Spec 13 §2a, ticket #4).
+#
+# Cascade:
+#   * Edge tier  — Samsung Galaxy S24 (Snapdragon 8 Gen 3, Hexagon NPU via LiteRT-LM) running the SLM.
+#   * WAN hop    — single mobile-to-cloud link (wan_rtt_ms, wan_transfer_gbps, wan_usd_per_gb).
+#   * Cloud tier — fused NVIDIA L4 pool (vLLM) serving the larger reasoning/draft model.
+#   * Data plane — dlt ETL node + host RAM / NVMe spill tiers priced by runtime/kv_cache.py.
+#
+# Hardware/network capacities and rates below carry modelled / vendor_claim provenance;
+# they never enter a measured Pareto frontier without a measurement record from evidence/.
+kind: hybrid
+name: hybrid-edge-cloud-s24-l4
+description: "Galaxy S24 (SLM) -> WAN -> fused L4 pool (reasoning/draft) + dlt data plane"
+
+edge_tier:
+  name: galaxy-s24-edge
+  description: "Samsung Galaxy S24 class device (Snapdragon 8 Gen 3)"
+  devices:
+    - target: qualcomm/snapdragon-8gen3-adreno-750
+      count: 1
+      runtime: litert-lm
+      backend: npu
+      device_kind: family
+      is_exact_target: false
+      numerics:
+        weight_dtype: w4
+        weight_granularity: per_channel
+        weight_symmetric: true
+        activation_dtype: int16
+        accumulator_dtype: int32
+        kv_cache_dtype: int8
+        quant_method: vendor
+
+cloud_tier:
+  name: fused-l4-pool
+  description: "Fused NVIDIA L4 cloud inference pool"
+  nodes:
+    - target: nvidia/ada-l4
+      count: 2
+      gpus_per_node: 4
+      tp_degree: 2
+      engine: vllm
+      quant: fp8-e4m3
+  network:
+    intra: pcie-gen4
+    inter: ethernet-100g
+
+data_plane:
+  name: dlt-ingest
+  engine: dlt
+  vcpu_count: 16
+  ram_gb: 64.0
+  nvme_gb: 1000.0
+  throughput_rows_s: 25000.0
+  throughput_mb_s: 180.0
+  ram_transfer_gbps: 25.0
+  nvme_transfer_gbps: 3.5
+  provenance: modelled
+
+wan_link:
+  wan_rtt_ms: 42.0
+  wan_transfer_gbps: 0.25
+  wan_usd_per_gb: 0.09
+  provenance: vendor_claim
+
+cost:
+  model: cloud_opex
+  pue: 1.2
+  utilization_pct: 70.0
