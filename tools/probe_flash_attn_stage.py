@@ -94,6 +94,14 @@ def probe_flash_attn_stages() -> dict:
     result["declared_generation"] = kernel_generation_for("flash-attn", target_key)
     result["submodules_declared"] = len(kernel_submodules("flash-attn"))
 
+    # Where the FA-3 Hopper kernels actually live, verified by importability rather than assumed.
+    import importlib.util as _ilu
+
+    result["sm90_kernel_modules"] = {
+        mod: _ilu.find_spec(f"flash_attn.{mod}") is not None
+        for mod in ("cute.flash_fwd_sm90", "cute.flash_bwd_sm90", "hopper")
+    }
+
     # 1. Real package import through the standards loader.
     try:
         module = load_kernel_backend("flash-attn", target=target_key)
@@ -165,16 +173,44 @@ def probe_flash_attn_stages() -> dict:
     decode_fn = callables.get("decode")
     if callable(decode_fn):
         try:
-            # paged decode: one new query token against a 512-token KV cache
+            # Contiguous decode: one new query token against a 512-token KV cache.
             q1 = torch.randn(batch, 1, nheads, headdim, device="cuda", dtype=torch.float16)
             kc = torch.randn(batch, 512, nheads, headdim, device="cuda", dtype=torch.float16)
             vc = torch.randn_like(kc)
             out = decode_fn(q1, kc, vc, causal=False)
             torch.cuda.synchronize()
-            executed["decode_shape"] = list(out.shape)
-            executed["decode_finite"] = bool(torch.isfinite(out).all().item())
+            executed["decode_contiguous_shape"] = list(out.shape)
+            executed["decode_contiguous_finite"] = bool(torch.isfinite(out).all().item())
         except Exception as exc:  # noqa: BLE001
-            executed["decode_error"] = f"{type(exc).__name__}: {str(exc)[:180]}"
+            executed["decode_contiguous_error"] = f"{type(exc).__name__}: {str(exc)[:180]}"
+
+        try:
+            # Paged decode: the KV cache is a page pool addressed through a block_table, which is
+            # what a PagedAttention scheduler actually does. The pages are deliberately out of order
+            # so a wrong block table would produce wrong values.
+            seqlen_k = 512
+            block_size, num_blocks = 16, seqlen_k // 16
+            n_kv_heads = nheads
+            page_pool_k = torch.randn(
+                num_blocks, block_size, n_kv_heads, headdim, device="cuda", dtype=torch.float16
+            )
+            page_pool_v = torch.randn_like(page_pool_k)
+            block_table = torch.randperm(num_blocks, device="cuda", dtype=torch.int32).unsqueeze(0)
+            cache_seqlens = torch.tensor([seqlen_k], device="cuda", dtype=torch.int32)
+            out = decode_fn(
+                q1,
+                page_pool_k,
+                page_pool_v,
+                block_table=block_table,
+                cache_seqlens=cache_seqlens,
+                causal=False,
+            )
+            torch.cuda.synchronize()
+            executed["decode_paged_shape"] = list(out.shape)
+            executed["decode_paged_finite"] = bool(torch.isfinite(out).all().item())
+            executed["decode_paged_block_table_len"] = int(block_table.shape[1])
+        except Exception as exc:  # noqa: BLE001
+            executed["decode_paged_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
 
     # 4. Pre/postprocess: ragged pack/unpack round-trip through bert_padding. The unpadder's return
     #    arity differs across releases, so it is inspected rather than assumed.
@@ -196,6 +232,26 @@ def probe_flash_attn_stages() -> dict:
             )
         except Exception as exc:  # noqa: BLE001
             executed["prepost_error"] = f"{type(exc).__name__}: {str(exc)[:180]}"
+
+    # The seam itself: does the plugin that simulate/ consults price this Hopper target?
+    try:
+        from paretoplanner.targets import get as get_target
+        from paretoplanner.targets import get_backend
+        from paretoplanner.targets.dsl_lowering import resolve_lowering
+
+        plugin_plan = resolve_lowering(
+            get_target(target_key), get_backend("vllm"), StageIntent.PREFILL
+        )
+        result["dsl_lowering"] = {
+            "lowerer": plugin_plan.lowerer_key,
+            "technique": plugin_plan.technique,
+            "verified": plugin_plan.technique_verified,
+            "generation": plugin_plan.kernel_generation,
+            "eff_flops": plugin_plan.eff_flops,
+            "tile_bytes": plugin_plan.tile_bytes,
+        }
+    except Exception as exc:  # noqa: BLE001
+        result["dsl_lowering_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
 
     result["executed"] = executed
     return json.dumps(result)

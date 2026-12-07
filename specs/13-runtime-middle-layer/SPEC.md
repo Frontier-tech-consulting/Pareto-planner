@@ -398,9 +398,17 @@ branches on `if target == "cuda"`; it calls `LoweringRegistry.resolve(target, ba
 consumes the returned `LoweredPlan`.
 
 - **L0 tile programming (Triton / CUDA / ROCm / Metal / NPU):** FlashAttention and GEMM tiling plugins
-  lower `prefill`/`decode` into a `LoweredPlan` carrying arithmetic intensity, SRAM tile footprint, and
-  achieved FLOP/bandwidth efficiency. This is where Spec 01's measured kernels enter as `measured`
-  efficiency rather than a default.
+  lower `prefill`/`decode` into a `LoweredPlan` carrying:
+  `eff_flops` and `eff_bw` (the roofline dials), `tile_bytes` (the SRAM/tile ceiling, read from the
+  target's `smem_kb` — hardware data, never a constant), `arithmetic_intensity` (left `None` when a
+  plugin cannot state it rather than guessed), `technique` plus `technique_verified` (whether the
+  declared library symbol resolved to a real callable in the imported package), `kernel_backend` and
+  `kernel_generation`. This is where Spec 01's measured kernels enter as `measured` efficiency rather
+  than a default.
+- **Verification, not assertion.** A plugin may only report `technique_verified=True` after importing
+  the package and binding the symbol. An unverified symbol is reported as such in `notes`, and a
+  plugin that prices no stage (a kernel DSL such as Triton) is registered `probe_only`, reachable
+  through `LoweringRegistry.probe(...)` rather than posing as a stage implementation.
 - **Kernel fusion (L0→L1):** fused-operator plugins (RoPE + KV-quant + PagedAttention write; RMSNorm +
   QKV projection) collapse memory round-trips inside the `LoweredPlan` **without touching the roofline
   equations** — the fusion shows up as a changed efficiency, not a special case.
