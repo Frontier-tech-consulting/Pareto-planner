@@ -301,3 +301,92 @@ in `5e3db7e`). *Letting a plugin raise on missing hardware* (turns a clean fall-
 
 **Still open in this ticket.** Step 6 `DataNode.etl_lowered_plan()` waits on a `StageIntent.ETL` plugin and is
 deferred behind #31 (data-plane timing tier); the ETF path should land with the measurement that prices it.
+
+## 2026-12-07 — S2.3 step 6: the ETL stage is priced from the data plane, through real framework adapters
+
+**Decision.** `StageIntent.ETL` gets a real implementation: a `DataNode` declares its corpora as
+`pipelines:` (`PipelineSpec` — source kind, sink kind, format, transform, write disposition), an adapter
+registry executes them against an installed framework (`dlt`, Dagster, `google-cloud-bigquery`, or DuckDB as
+the no-framework baseline), the run is measured (`EtlRun`: rows, bytes, wall, CPU, CPU-busy fraction), and
+`DataNode.etl_lowered_plan()` prices the stage from that measurement. `etl_feeds_the_accelerator()` converts
+the accelerator's token rate into the row rate the corpus implies and returns
+`etl_bound | balanced | accelerator_bound`.
+
+**Why the ISA registry is not used for ETL.** `LoweringRegistry.resolve` validates `(ISATarget,
+RuntimeBackend)` before consulting plugins, which is the right question for a kernel and the wrong one for
+data movement: no GPU capability answers "how fast can this host ingest a corpus". The ETL plugin therefore
+registers in its own `DATA_PLANE_REGISTRY` and returns the same `LoweredPlan` type, so `simulate/` and the
+dossiers consume one shape while the ISA registry keeps a truthful candidate list (it now lists *nothing*
+for ETL rather than naming a plugin that would refuse it).
+
+**Why a published declaration instead of a hard-coded loader.** "Adaptable to any data configuration the
+model or the fine-tuned kernel needs" is a declaration problem. With `pipelines:` in the environment YAML,
+re-pointing a corpus from Parquet to a warehouse, or swapping the benchmark set for a calibration set, is an
+edit to data — not to Python. The declaration is validated at load (impossible sink/format pairs, `merge`
+without a primary key, duplicate destination tables), so a configuration that cannot mean anything fails
+before a run is paid for.
+
+**Why engagement precedes measurement.** A pipeline that "succeeds" while loading nothing has produced no
+data-plane number. `EtlNotEngaged` names `no_rows_loaded`, `no_bytes_loaded`, `missing_columns` or
+`zero_elapsed`; only a run that moved data becomes `EtlRun(provenance="measured")`. This is the same rule the
+KV seam and Spec 14 use, applied to the third stage family.
+
+**Measured, not assumed** (`docs/results/dlt-dataplane-throughput.md`, 2026-12-07, Apple silicon 10 vCPU):
+`dlt` → DuckDB 12 888 rows/s at 50 k rows; `dlt` → Parquet 55 426 rows/s; the raw DuckDB baseline
+1 196 647 rows/s; `cpu_busy ≈ 0.10`. Two consequences were designed in rather than discovered later: the plan
+compares **rows against rows** (the loader's `file_size` is compressed, so comparing it to a declared raw
+MB/s would understate every run), and `eff_flops` is the *measured* CPU busy fraction, because raising
+`vcpu_count` alone does not move a single-threaded extract path.
+
+**Rejected alternatives.** *Price ETL from the node declaration alone* (that is what the `modelled` label is
+for, and it is now explicit rather than silent). *`dlt` only* (Dagster owns scheduling/lineage and BigQuery
+owns the warehouse path; the seam is a protocol, so all three fit). *`Client.query(...).result()`* (documented
+unbounded wait when a `jobs.getQueryResults` response is lost — `query_and_wait` is used instead). *Probe
+BigQuery by constructing a client* (credential resolution can reach the metadata server: a network call
+disguised as a health check). *Write our own loader for the "no framework" case* (DuckDB already is that
+baseline, and the tests assert the two agree on rows).
+
+**Evidence.** 471 passed, 25 skipped; `ruff` clean; `check_spec_index` (15 gates) and
+`check_provenance_honesty` pass. New suites: `tests/dataplane/{test_dataplane_spec,test_dataplane_contract,
+test_dataplane_dlt,test_dataplane_dagster_bigquery,test_dataplane_declaration,test_dataplane_lowering}.py`.
+
+## 2026-12-07 — data-plane review triage (`gemini-4-hydrogen`, flex tier): 4 blockers, 4 majors, 1 minor — all fixed
+
+Review of the S2.3 step 6 change found nine defects. Each is listed with the defect, then what changed.
+The two most serious were both *honesty* defects rather than crashes: numbers that looked measured but were
+not.
+
+- **BLOCKER — the lake count followed a hard-coded `*.parquet` glob.** `dlt` gzips `jsonl`/`csv`
+  (`…jsonl.gz`), so those formats reported zero rows and a successful load was refused as
+  `no_rows_loaded`. Now the glob follows `file_format` and matches both bare and gzipped names, reading with
+  `read_parquet` / `read_json_auto` / `read_csv_auto`.
+- **BLOCKER — the reported destination was dlt's *staging* file.** `job.file_path` pointed at a
+  `_dlt_pipeline_state…jsonl.gz` bookkeeping file. The record now reports the declared DuckDB path or lake
+  root, and lake bytes are the files that run actually wrote.
+- **BLOCKER — counts included data from earlier runs.** Destination cardinality was reported as
+  `rows_loaded`, so an `append` run's `rows_per_s` inherited everything already loaded. Counts are now
+  restricted to this run's load ids (`_dlt_load_id` in DuckDB, load-id file prefixes in the lake), with a
+  regression test that a second run of 7 rows after 100 reports 7.
+- **BLOCKER — `eff_flops=1.0` from an unread CPU clock, on a plan labelled `measured`.** Now raises
+  `unmeasurable_cpu_time`; the caller prices from the declaration (`modelled`) instead. A measured plan
+  always means the CPU fraction was observed.
+- **MAJOR — `supports()` claimed more than the adapters execute.** `DltAdapter` listed `sql_database` while
+  `_source()` raised for it; `DagsterAdapter` claimed sources its fallback loader cannot read; both claimed
+  `transform_sql` support while only the DuckDB baseline implements the `transformed` contract; BigQuery
+  silently mapped `merge` to append and the DuckDB baseline ignored the disposition. Now `supports()`
+  declares exactly what runs — `sql_database` and `transform_sql` are refused, `merge` is `dlt`-only,
+  Dagster delegates to its nested loader, and the baseline implements `append` for real.
+- **MAJOR — the filesystem source hardcoded a CSV reader.** The shipped example declares
+  `*.parquet`, which would have been parsed as CSV. The reader is now chosen by suffix, and an unreadable
+  suffix makes `supports()` false rather than failing mid-run.
+- **MAJOR — a mis-typed `quant` was silently dropped**, pricing a measured run as unmeasured. Now raises
+  `invalid_run`.
+- **MAJOR — the merge test asserted `>= 1`.** It now asserts the exact per-run count, the surviving table
+  cardinality and that the replaced value is present; `append`, transform refusal, parquet sources and
+  disposition handling gained their own tests.
+- **MINOR — `vcpu_count <= 0` divided by zero** instead of pricing. Now `invalid_vcpu_count`.
+
+**Evidence after the fixes.** 488 passed, 25 skipped; `ruff` clean; `check_spec_index` (15 gates) and
+`check_provenance_honesty` pass. The throughput table in `docs/results/dlt-dataplane-throughput.md` was
+re-measured after the counting fix (the numbers moved by under 5 %, which is the useful confirmation that
+the single-run figures were never wrong — only the multi-run ones were).

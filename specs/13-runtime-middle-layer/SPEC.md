@@ -428,8 +428,19 @@ symbol still cannot report `technique_verified`.
 - **Kernel fusion (L0→L1):** fused-operator plugins (RoPE + KV-quant + PagedAttention write; RMSNorm +
   QKV projection) collapse memory round-trips inside the `LoweredPlan` **without touching the roofline
   equations** — the fusion shows up as a changed efficiency, not a special case.
-- **Prefill/decode scheduling and ETL (L1–L3):** chunked-prefill, speculative-decode, and
-  `HybridEnvironment` `DataNode` `preprocess`/`postprocess`/`etl` plugins register the same way.
+- **Prefill/decode scheduling and ETL (L1–L3):** chunked-prefill and speculative-decode register as
+  kernel plugins; the ETL stage is priced from the data plane instead
+  (:mod:`paretoplanner.dataplane`), because no GPU capability answers "how fast can this host ingest a
+  corpus". A `DataNode` declares its corpora as `pipelines:` — source kind, sink kind, format, transform
+  and write disposition — and a real framework adapter executes them: `dlt` (extract/load), Dagster (the
+  asset/DAG surface), `google-cloud-bigquery` (warehouse) or `duckdb` (the no-framework baseline). Adding a
+  corpus for a new model, a fine-tuned kernel's calibration set, or a post-training benchmark is a
+  declaration change in the environment YAML, never a code change. Adapters are optional and resolve by
+  distribution: with none installed the node still prices `etl` from its declaration, labelled `modelled`.
+- **ETL engagement, then measurement.** A pipeline run counts only when something actually moved: zero
+  rows, zero payload bytes or a missing required column raises `EtlNotEngaged` with the reason named, so an
+  empty extract cannot be recorded as a fast one. The plan then carries the measured row rate against the
+  declared one (`eff_bw`) and the measured host CPU busy fraction (`eff_flops`).
 
 Adding an Apple Silicon Metal backend, a Qualcomm Hexagon NPU, or an Intel OneAPI kernel is a plugin
 registration — zero edits inside `simulate/`. The acceptance test for this property is S2.3's: register
@@ -677,6 +688,75 @@ reachable through `probe(...)` only. `supports()` is total — a plugin whose wh
 returns `False` rather than raising — so an uninstalled backend falls through to
 `BackendEfficiencyPlugin` instead of failing the plan.
 
+### (b) The data-plane seam — declared pipelines and the ETL plan
+
+```python
+# dataplane/spec.py — the declaration a DataNode carries (``pipelines:`` in the environment YAML)
+class PipelineSpec(BaseModel):
+    engine: str                      # dlt | dagster | duckdb | bigquery
+    source_kind: SourceKind          # iterable | filesystem | rest_api | sql_database | bigquery
+    source_ref: str                  # table, URL, glob or SQL
+    sink_kind: SinkKind              # duckdb | filesystem | bigquery
+    sink_ref: str                    # path, bucket URL, project.dataset.table ("" = read-only)
+    table_name: str
+    file_format: FileFormat          # insert_values | parquet | jsonl | csv (validated per sink)
+    write_disposition: WriteDisposition   # append | replace | merge (merge needs primary_key)
+    transform_sql: str | None        # must create a table named ``transformed``
+    provenance: Provenance
+
+class CorpusSpec(BaseModel):
+    name: str; rows_required: int; tokens_per_row: int; seq_len_tokens: int
+    bytes_per_row: int; required_columns: tuple[str, ...]
+
+# dataplane/run.py — the measurement
+@dataclass(frozen=True)
+class EtlRun:
+    rows_loaded: int; bytes_loaded: int
+    wall_s: float; cpu_s: float; vcpu_count: int
+    rows_per_s: float; mb_per_s: float
+    cpu_busy_fraction: float | None      # None = unmeasurable, never 0-as-unknown
+    engine_elapsed_s: float | None       # the framework's own load time, when it reports one
+    columns: tuple[str, ...]
+    provenance: Provenance               # always "measured"
+
+def run_etl(spec, rows, *, workdir, vcpu_count=None, corpus=None,
+            adapter=None) -> EtlRun: ...   # raises EtlNotEngaged
+
+# dataplane/lowering.py — the plan and the Amdahl verdict
+DATA_PLANE_REGISTRY: LoweringRegistry      # ETL only; the ISA registry holds no ETL plugin
+EtlLoweringPlugin                          # key="dataplane-etl", supported_intents=(ETL,)
+
+def etl_lowered_plan(node: DataNode, *, run: EtlRun | None = None) -> LoweredPlan: ...
+def etl_feeds_the_accelerator(node, corpus, accelerator_tok_s, *, run=None,
+                              margin_fraction=0.10) -> FeedingVerdict: ...
+
+# environments/hybrid.py
+class DataNode:
+    pipelines: tuple[PipelineSpec, ...] = ()      # the declared corpora
+    def etl_lowered_plan(self, *, run=None) -> LoweredPlan: ...
+```
+
+Three rules make the numbers defensible:
+
+* **Per run, not per table.** Rows are counted for *this* run's load ids — dlt writes `_dlt_load_id` into
+  every row (DuckDB) and prefixes each loaded file with the load id (lake) — so a second `append` run
+  reports its own rows rather than the destination's cumulative cardinality.
+* **The destination, not the staging area.** `job.file_path` is dlt's staging copy; the reported
+  destination is the declared DuckDB file or lake root, and lake bytes are the files that run wrote.
+* **Observed or labelled, never in between.** `eff_bw` is the measured row rate against the node's declared
+  `throughput_rows_s` (clamped to 1, with the unclamped ratio in the note) and `eff_flops` is the measured
+  host CPU busy fraction; a run whose CPU clock could not be read raises `unmeasurable_cpu_time` rather than
+  reporting a measured 1.0. With no run at all the plan is `modelled` at `1.0`, meaning *the declaration was
+  assumed achieved* — stated in the note, because a fabricated 0.8 is indistinguishable from a measurement.
+
+An adapter only claims what it executes. `dlt` refuses `sql_database` (no driver configuration) and any
+declaration carrying a `transform_sql`; `merge` is refused everywhere except `dlt` (a load job or a
+`COPY` cannot upsert, and mapping it onto an append would duplicate rows); the filesystem reader is chosen
+by suffix (`read_parquet` / `read_jsonl` / `read_csv_duckdb`), so a `*.parquet` source is never fed to a
+CSV parser. `etl_feeds_the_accelerator` converts the accelerator's
+token rate into the row rate the corpus implies and returns `etl_bound | balanced | accelerator_bound`; it
+flips only when the data-plane rate changes.
+
 ## 10. Data contracts
 
 - **Units in names.** Every numeric field carries its unit: `_ms`, `_gb`, `_blocks`, `_gbps`,
@@ -704,6 +784,10 @@ returns `False` rather than raising — so an uninstalled backend falls through 
 | **G-lower-verify** | `technique_verified` is `True` only after the package imports and the symbol binds; an unverified symbol is reported as unverified, and FlashAttention-4 refuses on hardware below its envelope before any import (`test_technique_is_verified_or_reported_as_unverified`, `test_hardware_envelope_gates_flash_attention_4_before_any_import`) |
 | **G-lower-distribution** | Kernel packages are identified by distribution, not import name: a `flash-attn` install does not satisfy `flash-attn-4`, and hardware rank follows the compute-capability envelope (`test_flash_attn_4_is_not_satisfied_by_a_flash_attn_install`, `test_backend_ranking_follows_the_hardware_envelope`) |
 | **G-lower-precedence** | `stage_efficiencies` resolves `calibrated` > plugin > backend basis and a miss propagates instead of defaulting; a plugin never reports uplift it did not measure (`tests/simulate/test_simulate_efficiencies.py`) |
+| **G-etl-declaration** | A `DataNode` coerces its `pipelines:` either into `PipelineSpec` objects at load and rejects duplicate destination tables and impossible sink/format pairs (`tests/dataplane/test_dataplane_declaration.py`) |
+| **G-etl-engagement** | A pipeline run that loads zero rows, zero bytes or misses a `CorpusSpec.required_columns` entry raises `EtlNotEngaged` with a named reason; only a run that moved data becomes `EtlRun(provenance="measured")` (`tests/dataplane/test_dataplane_dlt.py`, `test_dataplane_contract.py`) |
+| **G-etl-adapters** | Every adapter is optional and resolves by distribution: an absent distribution yields `available() == False`, `resolve_adapter` raises `not_installed` with the candidate list, and a probe never opens a network connection (`test_dataplane_contract.py`) |
+| **G-etl-plan** | `DataNode.etl_lowered_plan()` returns a plan with `intent=ETL`; `eff_bw` and `eff_flops` come from the measurement when a run is supplied, `1.0`/`modelled` when not, and the feeding verdict flips only when the data-plane rate changes (`tests/dataplane/test_dataplane_lowering.py`) |
 
 ## 12. Consumers
 
