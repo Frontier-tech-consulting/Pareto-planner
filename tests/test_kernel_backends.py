@@ -20,6 +20,7 @@ from paretoplanner.standards import (
     VendorStageMapping,
     hardware_supports_backend,
     host_platform_tag,
+    kernel_generation_for,
     kernel_submodules,
     load_kernel_backend,
     load_kernel_submodule,
@@ -431,3 +432,17 @@ def test_torch_sdpa_resolves_a_real_callable_from_the_installed_package():
         "torch-sdpa", StageIntent.DECODE, platform_tag=host_platform_tag()
     )
     assert same is fn
+
+
+def test_kernel_generation_answers_whether_fa3_runs_here():
+    # flash-attn ships FA-2 (sm80) and FA-3 (sm90); flash-attn-4 ships FA-4 (sm100).
+    assert kernel_generation_for("flash-attn", "nvidia/ampere-a100-40gb") == "fa2"
+    assert kernel_generation_for("flash-attn", "nvidia/ada-l4") == "fa2"
+    assert kernel_generation_for("flash-attn", "nvidia/hopper-h100-sxm") == "fa3"
+    # The FA-2/3 package tops out at FA-3, even on Blackwell; FA-4 is a separate distribution.
+    assert kernel_generation_for("flash-attn", "nvidia/blackwell-b200") == "fa3"
+    assert kernel_generation_for("flash-attn-4", "nvidia/blackwell-b200") == "fa4"
+    assert kernel_generation_for("flash-attn-4", "nvidia/hopper-h100-sxm") is None
+    # Backends that declare no generations answer None rather than inventing a line.
+    assert kernel_generation_for("flashinfer", "nvidia/ada-l4") is None
+    assert kernel_generation_for("torch-sdpa", "apple/a18-pro") is None

@@ -130,6 +130,10 @@ class KernelBackendSpec(BaseModel):
     wheel_platforms: tuple[WheelPlatform, ...] = ()
     paged_kv_cache: bool = False
     block_scaled: bool = False
+    #: Kernel generations shipped inside this package, mapped to the minimum compute capability each
+    #: needs (e.g. ``{"fa2": (8, 0), "fa3": (9, 0)}``). A target runs the highest generation it
+    #: satisfies, which is what makes "does FA-3 work here?" answerable instead of implied.
+    generations: Mapping[str, tuple[int, int]] = Field(default_factory=dict)
     reference: str = ""
     notes: str = ""
 
@@ -155,6 +159,7 @@ _FLASH_ATTN_4 = KernelBackendSpec(
     wheel_platforms=("linux_x86_64",),
     paged_kv_cache=True,
     block_scaled=True,
+    generations=MappingProxyType({"fa4": (10, 0)}),
     reference="https://github.com/Dao-AILab/flash-attention/tree/main/flash_attn/cute",
     notes=(
         "Blackwell-first (sm100/sm120). CuTe-DSL kernels: 1613 TFLOP/s BF16 on B200 at 71% "
@@ -190,6 +195,7 @@ _FLASH_ATTN = KernelBackendSpec(
     wheel_platforms=("source-only",),
     paged_kv_cache=True,
     block_scaled=True,
+    generations=MappingProxyType({"fa2": (8, 0), "fa3": (9, 0)}),
     reference="https://github.com/Dao-AILab/flash-attention",
     notes=(
         "FlashAttention-2/3 line: ragged prefill (flash_attn_varlen_func) and paged decode "
@@ -474,6 +480,34 @@ def hardware_supports_backend(backend_key: str, target: str) -> KernelHardwareVe
     return KernelHardwareVerdict(
         backend_key=backend_key, target_key=isa_target.key, compatible=True
     )
+
+
+def kernel_generation_for(backend_key: str, target: str) -> str | None:
+    """Return the highest kernel generation ``target`` can run for ``backend_key``.
+
+    FlashAttention ships several generations inside packages: ``flash-attn`` carries FA-2 (``sm80``)
+    and FA-3 (``sm90``) kernels, ``flash-attn-4`` carries FA-4 (``sm100``). Asking "does FA-3 work
+    on this GPU?" therefore has a precise answer rather than an implied one.
+
+    Args:
+        backend_key: A key of :data:`KERNEL_BACKENDS`.
+        target: A ``targets`` preset key.
+
+    Returns:
+        The generation label (``"fa2"``, ``"fa3"``, ``"fa4"``) the target satisfies, or ``None`` when
+        the backend declares no generations or the target satisfies none of them.
+    """
+    spec = _spec(backend_key)
+    if not spec.generations:
+        return None
+    isa_target = get_target(target)
+    actual = isa_target.compute_capability
+    if actual is None:
+        return None
+    usable = [(gen, req) for gen, req in spec.generations.items() if tuple(actual) >= req]
+    if not usable:
+        return None
+    return max(usable, key=lambda item: item[1])[0]
 
 
 def rank_backends_for_target(target: str) -> tuple[str, ...]:
@@ -911,6 +945,7 @@ __all__ = [
     "WheelPlatform",
     "hardware_supports_backend",
     "host_platform_tag",
+    "kernel_generation_for",
     "kernel_submodules",
     "load_kernel_backend",
     "load_kernel_submodule",
