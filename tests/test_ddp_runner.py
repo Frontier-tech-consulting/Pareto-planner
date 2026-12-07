@@ -150,7 +150,11 @@ def test_run_ddp_edge_bench_records_measured_evidence_and_fails_closed(tmp_path)
 
     # SERVICE_DISABLED maps cleanly to ddp_api_disabled.
     disabled = _FakeRunner(
-        CommandOutput(returncode=1, stdout="", stderr="ERROR: reason: SERVICE_DISABLED devicerun.googleapis.com")
+        CommandOutput(
+            returncode=1,
+            stdout="",
+            stderr="ERROR: reason: SERVICE_DISABLED devicerun.googleapis.com",
+        )
     )
     with pytest.raises(DdpError, match="ddp_api_disabled"):
         run_ddp_edge_bench(cfg, runner=disabled)

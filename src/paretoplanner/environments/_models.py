@@ -172,9 +172,7 @@ class RackEnvironment(_EnvironmentBase):
     @property
     def derived_it_power_kw(self) -> float:
         """Derived IT power (kW): sum(node_gpus * target.power_w) * host_overhead."""
-        accel_w = sum(
-            n.count * n.gpus_per_node * get_target(n.target).power_w for n in self.nodes
-        )
+        accel_w = sum(n.count * n.gpus_per_node * get_target(n.target).power_w for n in self.nodes)
         return (accel_w / 1000.0) * self.host_power_overhead
 
     @property

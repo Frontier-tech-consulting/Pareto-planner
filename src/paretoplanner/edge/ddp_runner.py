@@ -455,7 +455,9 @@ def run_ddp_edge_bench(
         raise DdpError("ddp_parse_error", "gcloud response missing 'session_id' / 'name'")
 
     metrics_payload = session_meta.get("metrics")
-    raw_metrics = json.dumps(metrics_payload) if isinstance(metrics_payload, dict) else output.stdout
+    raw_metrics = (
+        json.dumps(metrics_payload) if isinstance(metrics_payload, dict) else output.stdout
+    )
     parsed = parse_ddp_benchmark_output(raw_metrics)
     metrics = metrics_from_ddp(parsed)
 

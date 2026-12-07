@@ -94,9 +94,7 @@ class WanLink(BaseModel):
     @model_validator(mode="after")
     def _validate_link(self) -> WanLink:
         if self.wan_rtt_ms <= 0:
-            raise ValueError(
-                f"invalid_wan_rtt_ms: wan_rtt_ms must be > 0, got {self.wan_rtt_ms!r}"
-            )
+            raise ValueError(f"invalid_wan_rtt_ms: wan_rtt_ms must be > 0, got {self.wan_rtt_ms!r}")
         if self.wan_transfer_gbps <= 0:
             raise ValueError(
                 "invalid_wan_transfer_gbps: wan_transfer_gbps must be > 0, "

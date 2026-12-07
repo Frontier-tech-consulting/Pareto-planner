@@ -36,7 +36,9 @@ from paretoplanner.runtime import KVBlockSpec, handoff_break_even
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _make_hybrid(*, cloud_target: str = "nvidia/ada-l4", engine: str = "vllm", cost=None) -> HybridEnvironment:
+def _make_hybrid(
+    *, cloud_target: str = "nvidia/ada-l4", engine: str = "vllm", cost=None
+) -> HybridEnvironment:
     return HybridEnvironment(
         name="test-hybrid",
         cost=cost,
@@ -78,7 +80,9 @@ def test_render_qovery_spec_from_hybrid_example():
     spec = KVBlockSpec(num_layers=32, num_kv_heads=8, head_dim=128, kv_bits=8, block_size=16)
     kv_plan = env.cloud_kv_plan(spec, weights_gb=8.0, seq_len=4096, prefill_tok_s=40_000.0)
     slm = KVBlockSpec(num_layers=24, num_kv_heads=2, head_dim=64, kv_bits=8, block_size=16)
-    handoff = handoff_break_even(slm, spec, 4096, wan_transfer_gbps=0.25, server_prefill_tok_s=8000.0)
+    handoff = handoff_break_even(
+        slm, spec, 4096, wan_transfer_gbps=0.25, server_prefill_tok_s=8000.0
+    )
 
     qspec = render_qovery_spec(env, kv_plan=kv_plan, handoff=handoff)
     assert isinstance(qspec, QoveryDeploymentSpec)
@@ -156,7 +160,7 @@ def test_qovery_api_payloads_and_pinned_tags():
     assert gpu_c["max_running_instances"] == 4
     assert gpu_c["healthchecks"]["readiness_probe"]["type"]["http"]["path"] == "/health"
     assert len(plan.job_payloads) == 1
-    assert ("test-hybrid" not in plan.project_payload["name"])
+    assert "test-hybrid" not in plan.project_payload["name"]
 
 
 def test_qovery_terraform_and_keda_renderers():
@@ -176,7 +180,9 @@ def test_qovery_terraform_and_keda_renderers():
 
 
 def test_qovery_cli_adapter_fails_closed_without_org_or_ready_cluster():
-    no_org = QoveryCliAdapter(runner=lambda _args, _in: (1, "", "Error: you don't have any organization."))
+    no_org = QoveryCliAdapter(
+        runner=lambda _args, _in: (1, "", "Error: you don't have any organization.")
+    )
     with pytest.raises(QoveryRenderError, match="qovery_no_organization"):
         no_org.list_organizations()
 

@@ -82,7 +82,9 @@ class EnvironmentFile(BaseModel):
         if self.data_plane is None:
             raise ValueError("empty_tier: kind=hybrid requires 'data_plane'")
         if self.wan_link is None:
-            raise ValueError("missing_wan_rtt_ms: kind=hybrid requires 'wan_link' with 'wan_rtt_ms'")
+            raise ValueError(
+                "missing_wan_rtt_ms: kind=hybrid requires 'wan_link' with 'wan_rtt_ms'"
+            )
         if isinstance(self.wan_link, dict):
             link_data = dict(self.wan_link)
             if "wan_rtt_ms" not in link_data:
@@ -105,9 +107,7 @@ class EnvironmentFile(BaseModel):
         )
 
     @classmethod
-    def from_yaml(
-        cls, path: str | Path
-    ) -> EdgeEnvironment | RackEnvironment | HybridEnvironment:
+    def from_yaml(cls, path: str | Path) -> EdgeEnvironment | RackEnvironment | HybridEnvironment:
         data: dict[str, Any] = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
         return cls.model_validate(data).resolve()
 
