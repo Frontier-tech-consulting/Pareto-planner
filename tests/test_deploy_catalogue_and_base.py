@@ -9,9 +9,11 @@ import pytest
 from paretoplanner.deploy.base import BaseDeploymentSpec, BaseOrchestratorAdapter
 from paretoplanner.deploy.catalogue import (
     GPU_CATALOGUE,
+    SKYPILOT_SUBMODULE_AVAILABLE,
     MachineSpec,
     derive_host_resources_per_gpu,
     load_skypilot_catalog_csv,
+    load_skypilot_v8_machines,
     lookup_gpu_catalogue,
 )
 from paretoplanner.deploy.runtimes import resolve_serving_runtime
@@ -83,3 +85,19 @@ def test_base_deployment_spec_and_adapter_abc():
     assert BaseDeploymentSpec.spec_schema_version() == "0.2"
     with pytest.raises(TypeError):
         BaseOrchestratorAdapter()  # type: ignore[abstract]
+
+
+@pytest.mark.skipif(
+    not SKYPILOT_SUBMODULE_AVAILABLE,
+    reason="vendor/skypilot-catalog submodule not initialized in this checkout",
+)
+def test_skypilot_v8_submodule_loads_real_aws_gcp_and_scaleway_gpus():
+    aws_l4 = load_skypilot_v8_machines("nvidia/ada-l4", cloud_provider="aws")
+    assert any(m.instance_type.startswith("g6.") for m in aws_l4)
+    assert all(m.on_demand_usd_per_hour is not None for m in aws_l4)
+
+    gcp_l4 = lookup_gpu_catalogue("nvidia/ada-l4", cloud_provider="gcp")
+    assert any(m.instance_type == "g2-standard-4" for m in gcp_l4.machines)
+
+    scw_h100 = load_skypilot_v8_machines("nvidia/hopper-h100-sxm", cloud_provider="scaleway")
+    assert any("H100" in m.instance_type for m in scw_h100)

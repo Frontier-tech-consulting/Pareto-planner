@@ -27,8 +27,32 @@ CloudProvider = Literal["aws", "gcp", "azure", "scaleway", "byok", "edge"]
 DEFAULT_K8S_ALLOCATABLE_RATIO = 0.80
 
 
+#: Root directory of the ``skypilot-org/skypilot-catalog`` git submodule (``catalogs/v8``).
+SKYPILOT_CATALOG_V8_DIR: Path = (
+    Path(__file__).resolve().parents[3] / "vendor" / "skypilot-catalog" / "catalogs" / "v8"
+)
+SKYPILOT_SUBMODULE_AVAILABLE: bool = (SKYPILOT_CATALOG_V8_DIR / "aws" / "vms.csv").is_file()
+
+#: Mapping from ISATarget preset key -> SkyPilot v8 AcceleratorName (for AWS/Azure/Scaleway).
+_TARGET_TO_SKYPILOT_ACCEL: dict[str, str] = {
+    "nvidia/ada-l4": "L4",
+    "nvidia/ampere-a100-40gb": "A100",
+    "nvidia/hopper-h100-sxm": "H100",
+    "nvidia/blackwell-b200": "B200",
+}
+
+#: Mapping from ISATarget preset key -> GCP instance prefix + GPU count divisor (GCP vms.csv
+#: lists VM rows separately from attached-GPU rows).
+_TARGET_TO_GCP_PREFIX: dict[str, tuple[str, int]] = {
+    "nvidia/ada-l4": ("g2-standard-", 4),
+    "nvidia/ampere-a100-40gb": ("a2-highgpu-", 12),
+    "nvidia/hopper-h100-sxm": ("a3-highgpu-", 26),
+    "nvidia/blackwell-b200": ("a4-highgpu-", 28),
+}
+
+
 class MachineSpec(BaseModel):
-    """Typed cloud VM or edge host specification (aligned with SkyPilot catalog columns).
+    """Typed cloud VM or edge host specification (aligned with SkyPilot v8 catalog columns).
 
     Attributes:
         cloud_provider: Hosting provider (``aws | gcp | azure | scaleway | byok | edge``).
@@ -38,6 +62,8 @@ class MachineSpec(BaseModel):
         gpu_count: Accelerators attached to one node (``>= 1``).
         gpu_vendor: Accelerator vendor (``nvidia | amd | apple | qualcomm``).
         allocatable_ratio: Fraction of host CPU/RAM schedulable by Kubernetes pods.
+        on_demand_usd_per_hour: Optional catalog hourly on-demand rate (``vendor_claim``).
+        spot_usd_per_hour: Optional catalog hourly spot rate (``vendor_claim``).
         provenance: Trust tier of the catalog row (default ``"vendor_claim"``).
     """
 
@@ -50,6 +76,8 @@ class MachineSpec(BaseModel):
     gpu_count: int = Field(ge=1)
     gpu_vendor: str = Field(min_length=1)
     allocatable_ratio: float = Field(default=DEFAULT_K8S_ALLOCATABLE_RATIO, gt=0.0, le=1.0)
+    on_demand_usd_per_hour: float | None = Field(default=None, ge=0.0)
+    spot_usd_per_hour: float | None = Field(default=None, ge=0.0)
     provenance: Provenance = "vendor_claim"
 
     @property
@@ -246,12 +274,143 @@ GPU_CATALOGUE: dict[str, GpuCatalogueEntry] = {
 }
 
 
-def lookup_gpu_catalogue(target_key: str) -> GpuCatalogueEntry:
+def load_skypilot_catalog_csv(
+    csv_path: str | Path,
+    *,
+    cloud_provider: CloudProvider,
+    accelerator_filter: str | None = None,
+    instance_prefix: str | None = None,
+    vcpus_per_gpu_hint: int | None = None,
+    gpu_vendor: str = "nvidia",
+    limit: int = 8,
+) -> tuple[MachineSpec, ...]:
+    """Load deduplicated :class:`MachineSpec` entries from a SkyPilot v8 ``vms.csv`` file.
+
+    Handles both accelerator-tagged CSVs (AWS, Azure, Scaleway) and GCP VM-prefix rows.
+    """
+    seen: dict[str, MachineSpec] = {}
+    with Path(csv_path).open(encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        for row in reader:
+            instance_type = (row.get("InstanceType") or "").strip()
+            if not instance_type or instance_type in seen:
+                continue
+
+            accel = (row.get("AcceleratorName") or "").strip()
+            if accelerator_filter:
+                if accel.lower() != accelerator_filter.lower():
+                    continue
+            elif instance_prefix:
+                if not instance_type.startswith(instance_prefix):
+                    continue
+            elif not accel:
+                continue
+
+            try:
+                vcpus = int(float(row["vCPUs"]))
+                mem_gib = float(row["MemoryGiB"])
+            except (KeyError, ValueError):
+                continue
+
+            raw_gpus = (row.get("AcceleratorCount") or "").strip()
+            if raw_gpus:
+                try:
+                    gpus = int(float(raw_gpus))
+                except ValueError:
+                    continue
+            elif vcpus_per_gpu_hint:
+                gpus = max(1, vcpus // vcpus_per_gpu_hint)
+            else:
+                continue
+
+            if vcpus < 1 or mem_gib <= 0 or gpus < 1:
+                continue
+
+            def _opt_float(val: str | None) -> float | None:
+                s = (val or "").strip()
+                if not s:
+                    return None
+                try:
+                    f = float(s)
+                    return f if f >= 0 else None
+                except ValueError:
+                    return None
+
+            seen[instance_type] = MachineSpec(
+                cloud_provider=cloud_provider,
+                instance_type=instance_type,
+                vcpu_count=vcpus,
+                host_ram_gb=round(mem_gib * (1024**3) / 1e9, 2),
+                gpu_count=gpus,
+                gpu_vendor=gpu_vendor,
+                on_demand_usd_per_hour=_opt_float(row.get("Price")),
+                spot_usd_per_hour=_opt_float(row.get("SpotPrice")),
+            )
+            if len(seen) >= limit:
+                break
+
+    return tuple(sorted(seen.values(), key=lambda m: (m.gpu_count, m.vcpu_count, m.instance_type)))
+
+
+def load_skypilot_v8_machines(
+    target_key: str,
+    *,
+    cloud_provider: CloudProvider = "aws",
+    catalog_dir: Path | None = None,
+    limit: int = 6,
+) -> tuple[MachineSpec, ...]:
+    """Load real SkyPilot v8 :class:`MachineSpec` rows from the ``vendor/skypilot-catalog`` submodule."""
+    root = catalog_dir or SKYPILOT_CATALOG_V8_DIR
+    csv_path = root / cloud_provider / "vms.csv"
+    if not csv_path.is_file():
+        return ()
+
+    if cloud_provider == "gcp" and target_key in _TARGET_TO_GCP_PREFIX:
+        prefix, vcpus_per_gpu = _TARGET_TO_GCP_PREFIX[target_key]
+        return load_skypilot_catalog_csv(
+            csv_path,
+            cloud_provider="gcp",
+            instance_prefix=prefix,
+            vcpus_per_gpu_hint=vcpus_per_gpu,
+            limit=limit,
+        )
+
+    accel = _TARGET_TO_SKYPILOT_ACCEL.get(target_key)
+    if not accel:
+        return ()
+    return load_skypilot_catalog_csv(
+        csv_path,
+        cloud_provider=cloud_provider,
+        accelerator_filter=accel,
+        limit=limit,
+    )
+
+
+def lookup_gpu_catalogue(
+    target_key: str,
+    *,
+    cloud_provider: CloudProvider | None = None,
+) -> GpuCatalogueEntry:
     """Resolve a typed :class:`GpuCatalogueEntry` for ``target_key``.
 
-    Falls back cleanly to a synthesized BYOK entry from :func:`paretoplanner.targets.get` when a
-    preset is not yet listed in :data:`GPU_CATALOGUE`.
+    When ``cloud_provider`` is given and the ``vendor/skypilot-catalog`` v8 submodule is present,
+    populates ``machines`` directly from SkyPilot v8's ``<cloud_provider>/vms.csv``; otherwise
+    uses the built-in :data:`GPU_CATALOGUE` fallback (ensuring bare CI without submodules works).
     """
+    if cloud_provider is not None:
+        v8_machines = load_skypilot_v8_machines(target_key, cloud_provider=cloud_provider)
+        if v8_machines:
+            target = get_target(target_key)
+            resource_key = (
+                "nvidia.com/gpu" if target.vendor == "nvidia" else f"{target.vendor}.com/gpu"
+            )
+            return GpuCatalogueEntry(
+                target_key=target.key,
+                gpu_vendor=target.vendor,
+                gpu_resource_key=resource_key,
+                machines=v8_machines,
+            )
+
     if target_key in GPU_CATALOGUE:
         return GPU_CATALOGUE[target_key]
     target = get_target(target_key)
@@ -275,54 +434,14 @@ def lookup_gpu_catalogue(target_key: str) -> GpuCatalogueEntry:
 def derive_host_resources_per_gpu(
     target_key: str,
     *,
+    cloud_provider: CloudProvider | None = None,
     machine: MachineSpec | None = None,
 ) -> tuple[int, int]:
     """Derive ``(cpu_millicores, memory_mb)`` per GPU from the catalogue :class:`MachineSpec`."""
-    spec = machine or lookup_gpu_catalogue(target_key).default_machine
+    spec = (
+        machine or lookup_gpu_catalogue(target_key, cloud_provider=cloud_provider).default_machine
+    )
     return spec.allocatable_cpu_millicores_per_gpu, spec.allocatable_memory_mb_per_gpu
-
-
-def load_skypilot_catalog_csv(
-    csv_path: str | Path,
-    *,
-    cloud_provider: CloudProvider,
-    accelerator_filter: str | None = None,
-    gpu_vendor: str = "nvidia",
-) -> tuple[MachineSpec, ...]:
-    """Load :class:`MachineSpec` entries from a SkyPilot-format CSV catalog file.
-
-    Expected columns (matching ``skypilot-org/skypilot-catalog``): ``InstanceType``, ``vCPUs``,
-    ``MemoryGiB``, ``AcceleratorName``, ``AcceleratorCount``.
-    """
-    specs: list[MachineSpec] = []
-    with Path(csv_path).open(encoding="utf-8", newline="") as handle:
-        reader = csv.DictReader(handle)
-        for row in reader:
-            accel = (row.get("AcceleratorName") or "").strip()
-            if not accel:
-                continue
-            if accelerator_filter and accel.lower() != accelerator_filter.lower():
-                continue
-            try:
-                vcpus = int(float(row["vCPUs"]))
-                mem_gib = float(row["MemoryGiB"])
-                gpus = int(float(row["AcceleratorCount"]))
-                instance_type = row["InstanceType"].strip()
-            except (KeyError, ValueError):
-                continue
-            if vcpus < 1 or mem_gib <= 0 or gpus < 1 or not instance_type:
-                continue
-            specs.append(
-                MachineSpec(
-                    cloud_provider=cloud_provider,
-                    instance_type=instance_type,
-                    vcpu_count=vcpus,
-                    host_ram_gb=round(mem_gib * (1024**3) / 1e9, 2),
-                    gpu_count=gpus,
-                    gpu_vendor=gpu_vendor,
-                )
-            )
-    return tuple(specs)
 
 
 __all__ = [
@@ -331,7 +450,10 @@ __all__ = [
     "GPU_CATALOGUE",
     "GpuCatalogueEntry",
     "MachineSpec",
+    "SKYPILOT_CATALOG_V8_DIR",
+    "SKYPILOT_SUBMODULE_AVAILABLE",
     "derive_host_resources_per_gpu",
     "load_skypilot_catalog_csv",
+    "load_skypilot_v8_machines",
     "lookup_gpu_catalogue",
 ]

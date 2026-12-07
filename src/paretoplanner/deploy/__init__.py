@@ -9,10 +9,13 @@ from __future__ import annotations
 from paretoplanner.deploy.base import BaseDeploymentSpec, BaseOrchestratorAdapter
 from paretoplanner.deploy.catalogue import (
     GPU_CATALOGUE,
+    SKYPILOT_CATALOG_V8_DIR,
+    SKYPILOT_SUBMODULE_AVAILABLE,
     GpuCatalogueEntry,
     MachineSpec,
     derive_host_resources_per_gpu,
     load_skypilot_catalog_csv,
+    load_skypilot_v8_machines,
     lookup_gpu_catalogue,
 )
 from paretoplanner.deploy.k8s_wrapper import (
@@ -80,6 +83,8 @@ __all__ = [
     "QoverySdkAdapter",
     "QoveryServiceSpec",
     "SERVING_RUNTIMES",
+    "SKYPILOT_CATALOG_V8_DIR",
+    "SKYPILOT_SUBMODULE_AVAILABLE",
     "ServingRuntimeSpec",
     "build_gpu_toleration",
     "build_keda_scaled_objects_yaml",
@@ -87,6 +92,7 @@ __all__ = [
     "build_vllm_stack_values_yaml",
     "derive_host_resources_per_gpu",
     "load_skypilot_catalog_csv",
+    "load_skypilot_v8_machines",
     "lookup_gpu_catalogue",
     "render_keda_scaled_objects",
     "render_opentofu_qovery_hcl",
