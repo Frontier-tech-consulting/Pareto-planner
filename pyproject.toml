@@ -67,6 +67,14 @@ kv-offload = [
     "lmcache>=0.5,<0.6",
     "nixl>=1.5,<2",
 ]
+# Orchestrator & IaC deployment adapters (Spec 13 / Spec 08 seam). Optional:
+#   qovery     — official Qovery Python client SDK (Qovery/qovery-client-python)
+#   kubernetes — official Kubernetes Python client (typed V1Toleration / V1ObjectMeta / YAML)
+# Without them, deploy.qovery_adapter reports *_AVAILABLE = False and degrades cleanly.
+deploy = [
+    "qovery>=1.0.3",
+    "kubernetes>=30.0",
+]
 
 [project.scripts]
 paretoplanner = "paretoplanner.planner.cli:main"
