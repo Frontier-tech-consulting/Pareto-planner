@@ -146,7 +146,9 @@ class UrllibVllmHttpClient:
 
         t1 = time.perf_counter()
         if first_tok_t is None:
-            raise VllmProbeError("vllm_empty_completion", "stream finished with zero content tokens")
+            raise VllmProbeError(
+                "vllm_empty_completion", "stream finished with zero content tokens"
+            )
 
         completion_tokens = int(usage.get("completion_tokens") or chunks)
         prompt_tokens = int(usage.get("prompt_tokens") or 0)

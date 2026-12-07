@@ -50,7 +50,11 @@ def probe_cuda_device() -> dict:
     if tuple(cc) >= (8, 9) and hasattr(torch, "float8_e4m3fn"):
         try:
             x = torch.randn((64, 64), device="cuda", dtype=torch.float16).to(torch.float8_e4m3fn)
-            y = torch.randn((64, 64), device="cuda", dtype=torch.float16).to(torch.float8_e4m3fn).t()
+            y = (
+                torch.randn((64, 64), device="cuda", dtype=torch.float16)
+                .to(torch.float8_e4m3fn)
+                .t()
+            )
             scale = torch.tensor(1.0, device="cuda", dtype=torch.float32)
             out = torch._scaled_mm(x, y, scale_a=scale, scale_b=scale, out_dtype=torch.float16)
             fp8_native = bool(torch.isfinite(out).all().item())

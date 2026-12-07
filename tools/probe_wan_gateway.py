@@ -152,9 +152,7 @@ def probe_wan_gateway(
 
     bulk = client.get(f"{origin}/probe-bytes?mb={payload_mb}", timeout_s=timeout_s)
     if bulk.status_code != 200:
-        raise WanProbeError(
-            "wan_bulk_failed", f"/probe-bytes returned status {bulk.status_code}"
-        )
+        raise WanProbeError("wan_bulk_failed", f"/probe-bytes returned status {bulk.status_code}")
     if bulk.body_bytes <= 0 or bulk.total_ms <= 0:
         raise WanProbeError(
             "wan_empty_payload",

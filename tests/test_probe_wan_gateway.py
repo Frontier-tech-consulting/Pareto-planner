@@ -39,9 +39,15 @@ def test_measure_wan_link_hand_arithmetic_from_mocked_samples():
     transport = _FakeHttpTransport(
         {
             "/health": [
-                probe_wan.HttpProbeSample(status_code=200, body_bytes=42, ttfb_ms=360.0, total_ms=361.0),
-                probe_wan.HttpProbeSample(status_code=200, body_bytes=42, ttfb_ms=350.0, total_ms=351.0),
-                probe_wan.HttpProbeSample(status_code=200, body_bytes=42, ttfb_ms=355.0, total_ms=356.0),
+                probe_wan.HttpProbeSample(
+                    status_code=200, body_bytes=42, ttfb_ms=360.0, total_ms=361.0
+                ),
+                probe_wan.HttpProbeSample(
+                    status_code=200, body_bytes=42, ttfb_ms=350.0, total_ms=351.0
+                ),
+                probe_wan.HttpProbeSample(
+                    status_code=200, body_bytes=42, ttfb_ms=355.0, total_ms=356.0
+                ),
             ],
             "/probe-bytes?mb=10": [
                 probe_wan.HttpProbeSample(
@@ -67,16 +73,32 @@ def test_probe_wan_gateway_validates_inputs_and_fails_closed():
         probe_wan.measure_wan_link("https://ok.example.com", payload_mb=0)
 
     bad_health = _FakeHttpTransport(
-        {"/health": [probe_wan.HttpProbeSample(status_code=503, body_bytes=0, ttfb_ms=10.0, total_ms=10.0)]}
+        {
+            "/health": [
+                probe_wan.HttpProbeSample(
+                    status_code=503, body_bytes=0, ttfb_ms=10.0, total_ms=10.0
+                )
+            ]
+        }
     )
     with pytest.raises(probe_wan.WanProbeError, match="wan_health_failed"):
         probe_wan.measure_wan_link("https://ok.example.com", rtt_samples=1, transport=bad_health)
 
     empty_bulk = _FakeHttpTransport(
         {
-            "/health": [probe_wan.HttpProbeSample(status_code=200, body_bytes=10, ttfb_ms=20.0, total_ms=21.0)],
-            "/probe-bytes?mb=5": [probe_wan.HttpProbeSample(status_code=200, body_bytes=0, ttfb_ms=20.0, total_ms=20.0)],
+            "/health": [
+                probe_wan.HttpProbeSample(
+                    status_code=200, body_bytes=10, ttfb_ms=20.0, total_ms=21.0
+                )
+            ],
+            "/probe-bytes?mb=5": [
+                probe_wan.HttpProbeSample(
+                    status_code=200, body_bytes=0, ttfb_ms=20.0, total_ms=20.0
+                )
+            ],
         }
     )
     with pytest.raises(probe_wan.WanProbeError, match="wan_empty_payload"):
-        probe_wan.measure_wan_link("https://ok.example.com", payload_mb=5, rtt_samples=1, transport=empty_bulk)
+        probe_wan.measure_wan_link(
+            "https://ok.example.com", payload_mb=5, rtt_samples=1, transport=empty_bulk
+        )

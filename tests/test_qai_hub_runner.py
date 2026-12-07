@@ -88,7 +88,9 @@ def test_load_qai_hub_token_skips_empty_values_and_prefers_primary(tmp_path, mon
 def test_audit_from_qai_hub_profile_handles_fused_npu_and_partial_delegation():
     # Real S24 QNN DLC shape: 75 NPU ops, fused execution_time=0 per sub-op.
     pure_profile = {
-        "execution_detail": [{"name": f"op_{i}", "compute_unit": "NPU", "execution_time": 0} for i in range(75)]
+        "execution_detail": [
+            {"name": f"op_{i}", "compute_unit": "NPU", "execution_time": 0} for i in range(75)
+        ]
     }
     pure_audit = audit_from_qai_hub_profile(pure_profile)
     assert pure_audit.ops_by_unit == {"npu": 75}
@@ -122,8 +124,7 @@ def test_run_qai_hub_profile_golden_s24_contract_and_store_roundtrip(tmp_path: P
             "estimated_inference_peak_memory": int(200.668 * 1024 * 1024),
         },
         "execution_detail": [
-            {"name": f"htp_op_{i}", "compute_unit": "NPU", "execution_time": 0}
-            for i in range(75)
+            {"name": f"htp_op_{i}", "compute_unit": "NPU", "execution_time": 0} for i in range(75)
         ],
     }
     store = EvidenceStore(tmp_path / "edge.jsonl")
@@ -212,7 +213,9 @@ def test_run_split_s24_profile_offline_golden_pair(tmp_path: Path):
             "warm_load_time": 183130,
             "estimated_inference_peak_memory": int(143.46 * 1024 * 1024),
         },
-        "execution_detail": [{"name": f"npu_{i}", "compute_unit": "NPU", "execution_time": 0} for i in range(44)],
+        "execution_detail": [
+            {"name": f"npu_{i}", "compute_unit": "NPU", "execution_time": 0} for i in range(44)
+        ],
     }
     decode_payload = {
         "execution_summary": {
@@ -221,7 +224,9 @@ def test_run_split_s24_profile_offline_golden_pair(tmp_path: Path):
             "warm_load_time": 161665,
             "estimated_inference_peak_memory": int(168.95 * 1024 * 1024),
         },
-        "execution_detail": [{"name": f"npu_{i}", "compute_unit": "NPU", "execution_time": 0} for i in range(40)],
+        "execution_detail": [
+            {"name": f"npu_{i}", "compute_unit": "NPU", "execution_time": 0} for i in range(40)
+        ],
     }
 
     store = EvidenceStore(tmp_path / "split.jsonl")

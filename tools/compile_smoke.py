@@ -133,9 +133,13 @@ def compile_qualcomm() -> dict[str, object]:
             )
             status = job.wait()
             if not getattr(status, "success", True):
-                return _error("qualcomm", f"{device_name}: compile job {job.job_id} failed: {status}")
+                return _error(
+                    "qualcomm", f"{device_name}: compile job {job.job_id} failed: {status}"
+                )
             if job.get_target_model() is None:
-                return _error("qualcomm", f"{device_name}: job {job.job_id} produced no target model")
+                return _error(
+                    "qualcomm", f"{device_name}: job {job.job_id} produced no target model"
+                )
             jobs.append({"device": device_name, "job_id": str(job.job_id)})
     except Exception as exc:  # noqa: BLE001 - report, do not traceback
         return _error("qualcomm", str(exc))

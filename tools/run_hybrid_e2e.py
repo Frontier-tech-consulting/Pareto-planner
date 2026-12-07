@@ -94,9 +94,7 @@ class HybridE2EReport:
             {
                 "axis": "wan_rtt_ms",
                 "modelled": self.environment.wan_link.wan_rtt_ms,
-                "measured": (
-                    self.measured_wan_link.wan_rtt_ms if self.measured_wan_link else None
-                ),
+                "measured": (self.measured_wan_link.wan_rtt_ms if self.measured_wan_link else None),
             },
             {
                 "axis": "edge_measured_records",
@@ -285,7 +283,9 @@ def evaluate_hybrid_yaml(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Evaluate a kind=hybrid environment YAML")
-    parser.add_argument("--yaml", default="examples/hybrid-edge-cloud.yaml", help="Hybrid YAML path")
+    parser.add_argument(
+        "--yaml", default="examples/hybrid-edge-cloud.yaml", help="Hybrid YAML path"
+    )
     parser.add_argument("--live", action="store_true", help="Run opt-in live probes")
     parser.add_argument("--wan-url", default=None, help="Live Qovery gateway URL for WAN probe")
     parser.add_argument("--vllm-url", default=None, help="Live vLLM endpoint URL")

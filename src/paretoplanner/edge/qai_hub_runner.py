@@ -192,8 +192,10 @@ def run_qai_hub_profile(
                     "or configure ~/.qai_hub/client.ini"
                 ) from exc
 
-    target_device = device if device is not None else (
-        qai_hub.Device(config.device_name) if qai_hub is not None else config.device_name
+    target_device = (
+        device
+        if device is not None
+        else (qai_hub.Device(config.device_name) if qai_hub is not None else config.device_name)
     )
     compile_opts = f"--target_runtime {config.target_runtime}"
     if config.compile_options:
@@ -346,7 +348,9 @@ class SplitS24ProfileResult:
     projected_prefill_tok_s: float
     projected_decode_ms: float
     projected_decode_tok_s: float
-    provenance_note: str = "1-block metrics=measured; graph_parts sum=modelled (excludes host sampling)"
+    provenance_note: str = (
+        "1-block metrics=measured; graph_parts sum=modelled (excludes host sampling)"
+    )
 
 
 def run_split_s24_profile(

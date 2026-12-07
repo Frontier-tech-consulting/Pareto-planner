@@ -39,7 +39,9 @@ ROADMAP_STATUS = "ROADMAP"
 IMPLEMENTED_PREFIX = "IMPLEMENTED"
 GREEN = "✅"
 NOT_BUILT = "Explicitly not built:"
-_DEFERRAL = re.compile(r"^#{1,6}\s+.*(out of scope|non-goals|deferred)", re.IGNORECASE | re.MULTILINE)
+_DEFERRAL = re.compile(
+    r"^#{1,6}\s+.*(out of scope|non-goals|deferred)", re.IGNORECASE | re.MULTILINE
+)
 _STATUS_TOKEN = re.compile(r"^(IMPLEMENTED \(core\)|IMPLEMENTED|IN PROGRESS|ROADMAP)(?=[\s—(]|$)")
 _HEADER_STATUS = re.compile(r"\*\*Status:\*\*\s*(.+)")
 _GATES = re.compile(r"^\s*(?:(\d+)\s*/\s*(\d+)|(\d+)\s+gates?)\s*(✅)?\s*$", re.IGNORECASE)
@@ -238,7 +240,9 @@ def check(specs_dir: Path) -> list[str]:
         if decision_target is None:
             violations.append(f"{spec_dir}: decision-log cell has no link")
         elif not _inside(specs_dir / decision_target, specs_dir / spec_dir):
-            violations.append(f"{spec_dir}: decision-log link is outside its own directory: {decision_target}")
+            violations.append(
+                f"{spec_dir}: decision-log link is outside its own directory: {decision_target}"
+            )
         elif not (specs_dir / decision_target).is_file():
             violations.append(f"{spec_dir}: decision-log link does not resolve: {decision_target}")
 
@@ -249,7 +253,9 @@ def check(specs_dir: Path) -> list[str]:
                 continue
             ids.append(row[roadmap_cols["#"]])
             if row[roadmap_cols["status"]] != ROADMAP_STATUS:
-                violations.append(f"roadmap row {row[roadmap_cols['#']]!r} status must be {ROADMAP_STATUS!r}")
+                violations.append(
+                    f"roadmap row {row[roadmap_cols['#']]!r} status must be {ROADMAP_STATUS!r}"
+                )
             note = row[roadmap_cols["explicitly not built"]]
             if NOT_BUILT not in note or not note.split(NOT_BUILT, 1)[1].strip():
                 violations.append(
@@ -277,7 +283,9 @@ def check(specs_dir: Path) -> list[str]:
 def main() -> int:
     violations = check(SPECS)
     if violations:
-        print(json.dumps({"gate": "spec-index", "status": "fail", "violations": violations}, indent=2))
+        print(
+            json.dumps({"gate": "spec-index", "status": "fail", "violations": violations}, indent=2)
+        )
         return 1
     print(json.dumps({"gate": "spec-index", "status": "pass"}))
     return 0
