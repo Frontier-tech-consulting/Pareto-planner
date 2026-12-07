@@ -170,6 +170,7 @@ def run_qai_hub_profile(
     api_token: str | None = None,
     store: EvidenceStore | None = None,
     client: Any | None = None,
+    device: Any | None = None,
 ) -> QaiHubProfileResult:
     """Compile and profile ``model`` on a real Qualcomm device via AI Hub Workbench."""
     if client is None:
@@ -179,20 +180,28 @@ def run_qai_hub_profile(
                 "pip install 'paretoplanner[edge]'"
             )
         token = api_token or load_qai_hub_token()
-        if not token:
-            raise RuntimeError(
-                "Qualcomm AI Hub token missing: set QAI_HUB_API_TOKEN or QUALCOMM_API_KEY"
-            )
-        client = qai_hub.Client(config=qai_hub.ClientConfig(api_token=token))
+        if token:
+            client = qai_hub.Client(config=qai_hub.ClientConfig(api_token=token))
+        else:
+            # Fall back to ~/.qai_hub/client.ini if configured; fail with actionable error if not.
+            try:
+                client = qai_hub.Client()
+            except Exception as exc:
+                raise RuntimeError(
+                    "Qualcomm AI Hub token missing: set QAI_HUB_API_TOKEN, QUALCOMM_API_KEY, "
+                    "or configure ~/.qai_hub/client.ini"
+                ) from exc
 
-    device = qai_hub.Device(config.device_name)
+    target_device = device if device is not None else (
+        qai_hub.Device(config.device_name) if qai_hub is not None else config.device_name
+    )
     compile_opts = f"--target_runtime {config.target_runtime}"
     if config.compile_options:
         compile_opts = f"{compile_opts} {config.compile_options}".strip()
 
     compile_job = client.submit_compile_job(
         model=model,
-        device=device,
+        device=target_device,
         name=f"{config.model_name}-compile",
         input_specs=dict(input_specs),
         options=compile_opts,
@@ -204,7 +213,7 @@ def run_qai_hub_profile(
     target_model = compile_job.get_target_model()
     profile_job = client.submit_profile_job(
         model=target_model,
-        device=device,
+        device=target_device,
         name=f"{config.model_name}-profile",
         options=config.profile_options,
     )
@@ -306,6 +315,122 @@ def run_qai_hub_profile(
     )
 
 
+class SplitS24ProfileConfig(BaseModel):
+    """Configuration for split ``PREFILL_CHUNK`` + ``DECODE_STEP`` profiling on Workbench."""
+
+    device_name: str = "Samsung Galaxy S24"
+    target_runtime: str = "qnn_dlc"
+    compute_unit: str = "npu"
+    graph_parts: int = Field(default=16, ge=1)
+    model_name: str = "LiquidAI/LFM2.5-1.2B"
+    prefill_seq_len: int = Field(default=256, ge=1)
+    kv_len_start: int = Field(default=256, ge=0)
+    numerics: NumericsSpec = Field(default_factory=NumericsSpec)
+    quality: Quality | None = None
+    spec_ref: str = "03-edge-sdk-layer"
+    source: str = "qai-hub-workbench"
+
+
+@dataclass(frozen=True)
+class SplitS24ProfileResult:
+    """Paired ``PREFILL_CHUNK`` + ``DECODE_STEP`` Workbench results and layer-scaled projections.
+
+    The underlying 1-block metrics (``prefill.record``, ``decode.record``) carry
+    ``EvidenceStatus.MEASURED`` provenance; the ``projected_*`` fields sum across ``graph_parts``
+    and therefore carry ``modelled`` provenance (recorded in ``provenance_note``).
+    """
+
+    prefill: QaiHubProfileResult
+    decode: QaiHubProfileResult
+    projected_prefill_ms: float
+    projected_prefill_tok_s: float
+    projected_decode_ms: float
+    projected_decode_tok_s: float
+    provenance_note: str = "1-block metrics=measured; graph_parts sum=modelled (excludes host sampling)"
+
+
+def run_split_s24_profile(
+    prefill_model: Any,
+    prefill_input_specs: Mapping[str, tuple[tuple[int, ...], str]],
+    decode_model: Any,
+    decode_input_specs: Mapping[str, tuple[tuple[int, ...], str]],
+    config: SplitS24ProfileConfig | None = None,
+    *,
+    api_token: str | None = None,
+    store: EvidenceStore | None = None,
+    client: Any | None = None,
+    device: Any | None = None,
+) -> SplitS24ProfileResult:
+    """Compile and profile split prefill and decode graphs on a hosted Qualcomm device.
+
+    Separates :attr:`GraphRole.PREFILL_CHUNK` from :attr:`GraphRole.DECODE_STEP` so prefill
+    throughput and per-token decode latency are measured independently without a physical phone.
+    """
+    cfg = config or SplitS24ProfileConfig()
+    prefill_res = run_qai_hub_profile(
+        prefill_model,
+        prefill_input_specs,
+        QaiHubProfileConfig(
+            device_name=cfg.device_name,
+            target_runtime=cfg.target_runtime,
+            compute_unit=cfg.compute_unit,
+            graph_role=GraphRole.PREFILL_CHUNK,
+            graph_parts=cfg.graph_parts,
+            model_name=f"{cfg.model_name}-prefill-{cfg.prefill_seq_len}",
+            numerics=cfg.numerics,
+            quality=cfg.quality,
+            spec_ref=cfg.spec_ref,
+            source=cfg.source,
+        ),
+        api_token=api_token,
+        store=store,
+        client=client,
+        device=device,
+    )
+    decode_res = run_qai_hub_profile(
+        decode_model,
+        decode_input_specs,
+        QaiHubProfileConfig(
+            device_name=cfg.device_name,
+            target_runtime=cfg.target_runtime,
+            compute_unit=cfg.compute_unit,
+            graph_role=GraphRole.DECODE_STEP,
+            graph_parts=cfg.graph_parts,
+            model_name=f"{cfg.model_name}-decode-kv{cfg.kv_len_start}",
+            numerics=cfg.numerics,
+            quality=cfg.quality,
+            spec_ref=cfg.spec_ref,
+            source=cfg.source,
+        ),
+        api_token=api_token,
+        store=store,
+        client=client,
+        device=device,
+    )
+
+    p_block_ms = prefill_res.record.metrics.graph_exec_ms
+    d_block_ms = decode_res.record.metrics.graph_exec_ms
+    if p_block_ms is None or p_block_ms <= 0 or d_block_ms is None or d_block_ms <= 0:
+        raise RuntimeError(
+            "split profile returned non-positive graph_exec_ms: "
+            f"prefill={p_block_ms!r}, decode={d_block_ms!r}"
+        )
+
+    proj_prefill_ms = round(p_block_ms * cfg.graph_parts, 3)
+    proj_prefill_tok_s = round(cfg.prefill_seq_len / (proj_prefill_ms / 1000.0), 1)
+    proj_decode_ms = round(d_block_ms * cfg.graph_parts, 3)
+    proj_decode_tok_s = round(1000.0 / proj_decode_ms, 1)
+
+    return SplitS24ProfileResult(
+        prefill=prefill_res,
+        decode=decode_res,
+        projected_prefill_ms=proj_prefill_ms,
+        projected_prefill_tok_s=proj_prefill_tok_s,
+        projected_decode_ms=proj_decode_ms,
+        projected_decode_tok_s=proj_decode_tok_s,
+    )
+
+
 @dataclass(frozen=True)
 class EdgeToCloudPoint:
     """One operating point on the Edge (Qualcomm phone) <-> Cloud (fused L4) frontier."""
@@ -366,9 +491,12 @@ __all__ = [
     "EdgeToCloudPoint",
     "QaiHubProfileConfig",
     "QaiHubProfileResult",
+    "SplitS24ProfileConfig",
+    "SplitS24ProfileResult",
     "audit_from_qai_hub_profile",
     "classify_device_kind",
     "edge_to_cloud_strategy",
     "load_qai_hub_token",
     "run_qai_hub_profile",
+    "run_split_s24_profile",
 ]

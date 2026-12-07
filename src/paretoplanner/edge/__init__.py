@@ -69,11 +69,14 @@ _QAI_HUB_EXPORTS = frozenset(
         "EdgeToCloudPoint",
         "QaiHubProfileConfig",
         "QaiHubProfileResult",
+        "SplitS24ProfileConfig",
+        "SplitS24ProfileResult",
         "audit_from_qai_hub_profile",
         "classify_device_kind",
         "edge_to_cloud_strategy",
         "load_qai_hub_token",
         "run_qai_hub_profile",
+        "run_split_s24_profile",
     }
 )
 
@@ -134,6 +137,10 @@ __all__ = [
     "LiteRTSessionResult",
     "ProbeLayer",
     "QAI_HUB_AVAILABLE",
+    "QaiHubProfileConfig",
+    "QaiHubProfileResult",
+    "SplitS24ProfileConfig",
+    "SplitS24ProfileResult",
     "SubprocessCommandRunner",
     "TimingSource",
     "backend_name",
@@ -156,6 +163,8 @@ __all__ = [
     "qai_hub_job_types",
     "run_ddp_edge_bench",
     "run_litert_session",
+    "run_qai_hub_profile",
+    "run_split_s24_profile",
     "us_to_ms",
     "verify_target_backend",
 ]
