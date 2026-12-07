@@ -50,14 +50,18 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from paretoplanner.runtime.kv_cache import Provenance
 from paretoplanner.standards import (
+    KernelBackendUnavailable,
     StageIntent,
     hardware_supports_backend,
+    has_submodule,
     kernel_generation_for,
     load_kernel_backend,
     platform_supports_backend,
     probe_kernel_backend,
+    resolve_symbol,
     stage_symbols_for,
 )
+from paretoplanner.standards.kernel_backends import _installed_version
 from paretoplanner.targets import ISATarget, RuntimeBackend
 from paretoplanner.targets.backends import resolve as resolve_backend
 
@@ -130,6 +134,14 @@ class LoweredPlan(BaseModel):
     eff_flops: float = Field(gt=0.0, le=1.0)
     eff_bw: float = Field(gt=0.0, le=1.0)
     capabilities: tuple[str, ...] = ()
+    #: SRAM / tile ceiling the plugin may tile into, in bytes. Taken from the target's ``smem_kb``
+    #: (hardware data), not invented; ``None`` when the stage does not tile.
+    tile_bytes: int | None = None
+    #: Achieved arithmetic intensity (FLOP/byte) when a plugin can state it; ``None`` otherwise.
+    #: Left unset rather than guessed, because a fabricated intensity silently moves the roofline.
+    arithmetic_intensity: float | None = None
+    #: ``True`` when the declared technique was resolved to a real callable in the imported package.
+    technique_verified: bool = False
     provenance: Provenance = "modelled"
     notes: str = ""
 
@@ -142,10 +154,15 @@ class LoweredPlan(BaseModel):
         """One-line audit string for logs and the dossier."""
         tech = self.technique or "backend-default"
         backend = self.kernel_backend or "none"
+        verified = (
+            ""
+            if not self.kernel_backend
+            else (" verified" if self.technique_verified else " UNVERIFIED")
+        )
         return (
             f"{self.target_key} + {self.backend_key} @ {self.intent.value}: {tech} "
             f"[kernel={backend}"
-            f"{f'/{self.kernel_generation}' if self.kernel_generation else ''}] "
+            f"{f'/{self.kernel_generation}' if self.kernel_generation else ''}{verified}] "
             f"flops={self.eff_flops} bw={self.eff_bw} ({self.provenance})"
         )
 
@@ -255,17 +272,36 @@ class BaseKernelLoweringPlugin(ABC):
         StageIntent.DECODE,
     )
     priority: int = 10
+    #: A probe-only plugin reports capabilities but prices no stage (a kernel DSL has no stage API).
+    #: The registry never resolves it; :meth:`LoweringRegistry.probe` calls it explicitly.
+    probe_only: bool = False
 
     def __init__(
         self,
         *,
         importer: Callable[[str], ModuleType] | None = None,
         finder: Callable[[str], object | None] | None = None,
+        version_lookup: Callable[[str], str | None] | None = None,
         platform_tag: str | None = None,
     ) -> None:
         self._importer = importer
         self._finder = finder
+        self._version_lookup = version_lookup
         self._platform_tag = platform_tag
+
+    # -- plumbing ---------------------------------------------------------
+    def _load_kwargs(self) -> dict[str, Any]:
+        """Shared loader kwargs so the whole chain receives the same injected doubles."""
+        kwargs: dict[str, Any] = {}
+        if self._importer is not None:
+            kwargs["importer"] = self._importer
+        if self._finder is not None:
+            kwargs["finder"] = self._finder
+        if self._version_lookup is not None:
+            kwargs["version_lookup"] = self._version_lookup
+        if self._platform_tag is not None:
+            kwargs["platform_tag"] = self._platform_tag
+        return kwargs
 
     # -- subclass hooks ---------------------------------------------------
     @abstractmethod
@@ -286,7 +322,7 @@ class BaseKernelLoweringPlugin(ABC):
         quant: Any | None = None,
     ) -> bool:
         """Gate on compatibility, hardware envelope, and platform/installed availability."""
-        if intent not in self.supported_intents:
+        if self.probe_only or intent not in self.supported_intents:
             return False
         if not resolve_backend(target, backend, quant).compatible:
             return False
@@ -300,6 +336,7 @@ class BaseKernelLoweringPlugin(ABC):
         probe = probe_kernel_backend(
             self.kernel_backend,
             finder=self._finder or importlib.util.find_spec,
+            version_lookup=self._version_lookup or _installed_version,
             platform_tag=self._platform_tag,
         )
         if not probe.available:
@@ -307,14 +344,32 @@ class BaseKernelLoweringPlugin(ABC):
         return bool(self.techniques(target, intent))
 
     def _load(self, target: ISATarget) -> ModuleType:
-        kwargs: dict[str, Any] = {"target": target.key}
-        if self._importer is not None:
-            kwargs["importer"] = self._importer
-        if self._finder is not None:
-            kwargs["finder"] = self._finder
-        if self._platform_tag is not None:
-            kwargs["platform_tag"] = self._platform_tag
-        return load_kernel_backend(self.kernel_backend, **kwargs)
+        return load_kernel_backend(self.kernel_backend, target=target.key, **self._load_kwargs())
+
+    def verify_technique(self, target: ISATarget, intent: StageIntent) -> tuple[str, str | None]:
+        """Resolve the declared technique to a real callable in the imported package.
+
+        A declared symbol is a claim; resolving it proves the claim. Stage-agnostic symbols are
+        resolved by name (``resolve_symbol``) rather than by stage, because several libraries use one
+        entrypoint for both prefill and decode.
+
+        Args:
+            target: The silicon the stage would run on.
+            intent: The stage whose technique is being verified.
+
+        Returns:
+            ``(symbol, None)`` when the callable bound, ``(symbol, reason)`` when it did not.
+            ``("", None)`` when the backend declares no symbol for the stage.
+        """
+        symbols = self.techniques(target, intent)
+        if not symbols:
+            return "", None
+        symbol = symbols[0]
+        try:
+            resolve_symbol(self.kernel_backend, symbol, target=target.key, **self._load_kwargs())
+        except (KernelBackendUnavailable, KeyError, AttributeError, TypeError, ValueError) as exc:
+            return symbol, f"{type(exc).__name__}: {exc}"
+        return symbol, None
 
     def lower(
         self,
@@ -349,8 +404,18 @@ class BaseKernelLoweringPlugin(ABC):
             )
         module = self._load(target)
         capabilities = self.probe_capabilities(target, module)
-        techniques = self.techniques(target, intent)
+        technique, unverified = self.verify_technique(target, intent)
         generation = kernel_generation_for(self.kernel_backend, target.key) or ""
+        verified = bool(technique) and unverified is None
+        note = (
+            f"technique {technique!r} verified in {self.kernel_backend}"
+            if verified
+            else (
+                f"technique {technique!r} declared but NOT verified ({unverified})"
+                if technique
+                else f"{self.kernel_backend} declares no symbol for this stage"
+            )
+        )
         return LoweredPlan(
             intent=intent,
             target_key=target.key,
@@ -358,14 +423,16 @@ class BaseKernelLoweringPlugin(ABC):
             lowerer_key=self.key,
             kernel_backend=self.kernel_backend,
             kernel_generation=generation,
-            technique=techniques[0] if techniques else "",
+            technique=technique,
             eff_flops=_backend_default(backend, StageIntent.PREFILL),
             eff_bw=_backend_default(backend, StageIntent.DECODE),
             capabilities=capabilities,
+            tile_bytes=target.smem_kb * 1024 if target.smem_kb else None,
+            technique_verified=verified,
             provenance=backend.status.value,
             notes=(
-                f"technique bound from {self.kernel_backend}"
-                f"{f' ({generation})' if generation else ''}; efficiency from the backend basis"
+                f"{note}{f' ({generation})' if generation else ''}; "
+                "efficiency from the backend basis"
             ),
         )
 
@@ -378,14 +445,21 @@ class FlashInferLoweringPlugin(BaseKernelLoweringPlugin):
     priority = 1
 
     def probe_capabilities(self, target: ISATarget, module: ModuleType) -> tuple[str, ...]:
-        """Report the wrappers FlashInfer actually exposes in this install."""
+        """Report every declared FlashInfer wrapper this install actually exposes."""
         caps: list[str] = []
-        for symbol in (
-            "BatchPrefillWithPagedKVCacheWrapper",
-            "BatchDecodeWithPagedKVCacheWrapper",
-        ):
+        declared = {
+            symbol
+            for symbols in (
+                stage_symbols_for(self.kernel_backend, StageIntent.PREFILL),
+                stage_symbols_for(self.kernel_backend, StageIntent.DECODE),
+            )
+            for symbol in symbols
+        }
+        for symbol in sorted(declared):
             if hasattr(module, symbol):
                 caps.append(f"exposes:{symbol}")
+            else:
+                caps.append(f"missing:{symbol}")
         version = getattr(module, "__version__", None)
         if version:
             caps.append(f"version:{version}")
@@ -398,15 +472,31 @@ class FlashAttentionLoweringPlugin(BaseKernelLoweringPlugin):
     key = "flash-attention"
     kernel_backend = "flash-attn"
     priority = 2
+    #: ``bert_padding`` is a real pre/postprocess API (ragged pack/unpack), so this plugin serves
+    #: four of the five published stages. ETL has no kernel equivalent.
+    supported_intents = (
+        StageIntent.PREFILL,
+        StageIntent.DECODE,
+        StageIntent.PREPROCESS,
+        StageIntent.POSTPROCESS,
+    )
 
     def probe_capabilities(self, target: ISATarget, module: ModuleType) -> tuple[str, ...]:
-        """Report FlashAttention's version and the modules it actually ships."""
+        """Report the version and which declared submodules are importable.
+
+        ``hasattr(module, "bert_padding")`` is False even when the module exists, because
+        ``flash_attn/__init__.py`` imports only ``flash_attn_interface``. Importability is the
+        correct question, so ``find_spec`` answers it.
+        """
         caps: list[str] = []
         version = getattr(module, "__version__", None)
         if version:
             caps.append(f"version:{version}")
-        for submodule in ("flash_attn_interface", "bert_padding", "cute"):
-            caps.append(f"has_module:{submodule}:{hasattr(module, submodule)}")
+        finder = self._finder or importlib.util.find_spec
+        for submodule in ("flash_attn_interface", "bert_padding", "cute", "modules.mha"):
+            caps.append(
+                f"importable:{submodule}:{has_submodule(self.kernel_backend, submodule, finder=finder)}"
+            )
         generation = kernel_generation_for(self.kernel_backend, target.key)
         if generation:
             caps.append(f"generation:{generation}")
@@ -421,12 +511,16 @@ class FlashAttention4LoweringPlugin(BaseKernelLoweringPlugin):
     priority = 0
 
     def probe_capabilities(self, target: ISATarget, module: ModuleType) -> tuple[str, ...]:
-        """Report the CuTe modules and the resolved FA-4 generation."""
+        """Report the CuTe submodules that prove this really is the FA-4 distribution."""
         caps: list[str] = ["generation:fa4"]
         version = getattr(module, "__version__", None)
         if version:
             caps.append(f"version:{version}")
-        caps.append(f"has_module:cute:{hasattr(module, 'cute')}")
+        finder = self._finder or importlib.util.find_spec
+        for submodule in ("cute", "cute.interface", "cute.flash_fwd_decode_sm100"):
+            caps.append(
+                f"importable:{submodule}:{has_submodule(self.kernel_backend, submodule, finder=finder)}"
+            )
         return tuple(caps)
 
 
@@ -440,6 +534,10 @@ class TorchSdpaLoweringPlugin(BaseKernelLoweringPlugin):
     def probe_capabilities(self, target: ISATarget, module: ModuleType) -> tuple[str, ...]:
         """Read torch's SDPA backend switches and float32 matmul precision, when present."""
         caps: list[str] = [f"version:{getattr(module, '__version__', 'unknown')}"]
+        caps.append(
+            f"importable:nn.functional:"
+            f"{has_submodule(self.kernel_backend, 'nn.functional', finder=self._finder or importlib.util.find_spec)}"
+        )
         backends = getattr(module, "backends", None)
         cuda_backends = getattr(backends, "cuda", None)
         for probe in ("flash_sdp_enabled", "mem_efficient_sdp_enabled", "math_sdp_enabled"):
@@ -468,6 +566,9 @@ class TritonLoweringPlugin(BaseKernelLoweringPlugin):
     kernel_backend = "triton"
     supported_intents = ()
     priority = 50
+    #: A kernel DSL has no stage API. It is registered so :meth:`LoweringRegistry.probe` can report
+    #: its version, not so it can price a stage.
+    probe_only = True
 
     def probe_capabilities(self, target: ISATarget, module: ModuleType) -> tuple[str, ...]:
         """Report the installed Triton version."""
@@ -508,10 +609,36 @@ class LoweringRegistry:
         return tuple(p.key for p in self._ordered())
 
     def candidates_for(self, intent: StageIntent) -> tuple[str, ...]:
-        """Plugin keys that declare ``intent``."""
+        """Plugin keys that declare ``intent`` and can actually price it."""
         return tuple(
-            p.key for p in self._ordered() if intent in getattr(p, "supported_intents", (intent,))
+            p.key
+            for p in self._ordered()
+            if not getattr(p, "probe_only", False)
+            and intent in getattr(p, "supported_intents", (intent,))
         )
+
+    def probe(self, backend_key: str, target: ISATarget) -> tuple[str, ...]:
+        """Ask a probe-only plugin (a kernel DSL) what it can see, without pricing a stage.
+
+        Args:
+            backend_key: The plugin's ``kernel_backend`` key, e.g. ``"triton"``.
+            target: The silicon to probe against.
+
+        Returns:
+            The observed capabilities, or an empty tuple when no plugin owns that backend.
+
+        Raises:
+            KeyError: When the plugin exists but is not a kernel plugin (no capability probing).
+        """
+        for plugin in self._ordered():
+            if getattr(plugin, "kernel_backend", None) != backend_key:
+                continue
+            if not isinstance(plugin, BaseKernelLoweringPlugin):
+                raise KeyError(
+                    f"plugin {plugin.key!r} owns backend {backend_key!r} but cannot probe capabilities"
+                )
+            return plugin.probe_capabilities(target, plugin._load(target))
+        return ()
 
     def _ordered(self) -> list[LoweringPlugin]:
         return sorted(
@@ -543,6 +670,8 @@ class LoweringRegistry:
                 candidates=self.candidates_for(intent),
             )
         for plugin in self._ordered():
+            if getattr(plugin, "probe_only", False):
+                continue
             if not plugin.supports(target, backend, intent, quant=quant):
                 continue
             return plugin.lower(target, backend, intent, quant=quant)

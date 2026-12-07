@@ -41,8 +41,9 @@ MLX = get_backend("mlx")
 def _fake_flashinfer() -> types.ModuleType:
     module = types.ModuleType("flashinfer")
     module.__version__ = "0.7.3"
-    module.BatchPrefillWithPagedKVCacheWrapper = object()
-    module.BatchDecodeWithPagedKVCacheWrapper = object()
+    # Real wrappers are classes; exposing callables is what makes verification meaningful.
+    module.BatchPrefillWithPagedKVCacheWrapper = type("BatchPrefillWithPagedKVCacheWrapper", (), {})
+    module.BatchDecodeWithPagedKVCacheWrapper = type("BatchDecodeWithPagedKVCacheWrapper", (), {})
     return module
 
 
@@ -88,14 +89,18 @@ def test_flashinfer_plugin_imports_the_package_and_reports_observed_capabilities
     )
     plan = plugin.lower(L4, VLLM, StageIntent.PREFILL)
 
-    assert imported == ["flashinfer"]  # the real package was requested
+    # The root package is imported, then the declared symbol is resolved against it (Python caches
+    # the module, so both requests name the same package).
+    assert imported and set(imported) == {"flashinfer"}
     assert plan.kernel_backend == "flashinfer"
     assert plan.technique == "BatchPrefillWithPagedKVCacheWrapper"
     assert "exposes:BatchPrefillWithPagedKVCacheWrapper" in plan.capabilities
     assert "version:0.7.3" in plan.capabilities
     # Efficiency still comes from the backend basis, not from the plugin.
     assert plan.eff_flops == pytest.approx(float(VLLM.efficiency["prefill"]))
-    assert "bound from flashinfer" in plan.notes
+    assert plan.technique_verified is True
+    assert "verified in flashinfer" in plan.notes
+    assert plan.tile_bytes is not None and plan.tile_bytes > 0  # SRAM ceiling from the target
 
     decode = plugin.lower(L4, VLLM, StageIntent.DECODE)
     assert decode.technique == "BatchDecodeWithPagedKVCacheWrapper"
@@ -142,7 +147,10 @@ def test_hardware_envelope_gates_flash_attention_4_before_any_import():
         raise AssertionError("must not import a Blackwell-only kernel for an Ada card")
 
     plugin = FlashAttention4LoweringPlugin(
-        importer=_importer, finder=lambda _n: object(), platform_tag="linux_x86_64"
+        importer=_importer,
+        finder=lambda _n: object(),
+        version_lookup=lambda _n: "4.0.0b42",  # pretend flash-attn-4 is installed
+        platform_tag="linux_x86_64",
     )
     # L4 is sm_89; FA-4 requires sm_100.
     assert plugin.supports(L4, VLLM, StageIntent.PREFILL) is False
@@ -154,7 +162,10 @@ def test_flash_attention_plugin_reports_generation_per_hardware():
     module = types.ModuleType("flash_attn")
     module.__version__ = "2.8.3"
     plugin = FlashAttentionLoweringPlugin(
-        importer=lambda _n: module, finder=lambda _n: object(), platform_tag="linux_x86_64"
+        importer=lambda _n: module,
+        finder=lambda _n: object(),
+        version_lookup=lambda _n: "2.8.3",  # pretend flash-attn is installed
+        platform_tag="linux_x86_64",
     )
 
     assert plugin.lower(L4, VLLM, StageIntent.PREFILL).kernel_generation == "fa2"
@@ -271,3 +282,83 @@ def test_default_registry_selects_torch_sdpa_when_torch_is_installed():
     assert plan.technique == "nn.functional.scaled_dot_product_attention"
     # Efficiency is the backend basis even when a real kernel package is bound.
     assert plan.eff_flops == pytest.approx(float(VLLM.efficiency["prefill"]))
+
+
+def test_technique_is_verified_or_reported_as_unverified():
+    """A declared symbol is a claim; the plan must say whether it was proven."""
+    module = types.ModuleType("flash_attn")
+    module.__version__ = "2.8.3"
+    bp = types.ModuleType("flash_attn.bert_padding")
+    bp.pad_input = lambda h, i, b, s: h
+    bp.unpad_input = lambda h, m: (h, m)
+
+    def _importer(dotted: str):
+        return bp if dotted == "flash_attn.bert_padding" else module
+
+    plugin = FlashAttentionLoweringPlugin(
+        importer=_importer,
+        finder=lambda _n: object(),
+        version_lookup=lambda _n: "2.8.3",
+        platform_tag="linux_x86_64",
+    )
+    verified = plugin.lower(L4, VLLM, StageIntent.POSTPROCESS)
+    assert verified.technique == "bert_padding.pad_input"
+    assert verified.technique_verified is True
+    assert verified.notes.startswith("technique 'bert_padding.pad_input' verified in flash-attn")
+
+    # A vendor rename must surface as UNVERIFIED, never as a silent pass.
+    renamed = FlashAttentionLoweringPlugin(
+        importer=lambda _n: types.ModuleType("flash_attn"),
+        finder=lambda _n: object(),
+        version_lookup=lambda _n: "2.8.3",
+        platform_tag="linux_x86_64",
+    )
+    unverified = renamed.lower(L4, VLLM, StageIntent.POSTPROCESS)
+    assert unverified.technique_verified is False
+    assert "NOT verified" in unverified.notes
+
+
+def test_flash_attention_plugin_serves_bert_padding_stages():
+    """bert_padding is a real pre/postprocess API, so the plugin advertises those intents."""
+    assert StageIntent.PREPROCESS in FlashAttentionLoweringPlugin.supported_intents
+    assert StageIntent.POSTPROCESS in FlashAttentionLoweringPlugin.supported_intents
+    # ETL has no kernel equivalent and must not be claimed.
+    assert StageIntent.ETL not in FlashAttentionLoweringPlugin.supported_intents
+
+
+def test_triton_is_probe_only_and_reachable_through_the_registry_hook():
+    """A kernel DSL prices no stage, but the registry can still ask it what it sees."""
+    module = types.ModuleType("triton")
+    module.__version__ = "3.9.0"
+    plugin = TritonLoweringPlugin(
+        importer=lambda _n: module, finder=lambda _n: object(), platform_tag="linux_x86_64"
+    )
+    assert plugin.probe_only is True
+    assert plugin.supported_intents == ()
+
+    registry = _registry_with(plugin, BackendEfficiencyPlugin())
+    # Never a stage candidate ...
+    assert "triton-dsl" not in registry.candidates_for(StageIntent.PREFILL)
+    assert resolve_lowering(L4, VLLM, StageIntent.PREFILL, registry=registry).lowerer_key == (
+        "backend-efficiency"
+    )
+    # ... but the explicit probe hook reaches it.
+    assert registry.probe("triton", L4) == ("version:3.9.0",)
+
+
+def test_lowered_plan_carries_the_tile_ceiling_and_optional_intensity():
+    plan = BackendEfficiencyPlugin().lower(L4, VLLM, StageIntent.PREFILL)
+    assert plan.tile_bytes is None  # the fallback tiles nothing
+    assert plan.arithmetic_intensity is None  # never invented
+
+    module = types.ModuleType("flash_attn")
+    module.__version__ = "2.8.3"
+    plugin = FlashAttentionLoweringPlugin(
+        importer=lambda _n: module,
+        finder=lambda _n: object(),
+        version_lookup=lambda _n: "2.8.3",
+        platform_tag="linux_x86_64",
+    )
+    kernel_plan = plugin.lower(L4, VLLM, StageIntent.PREFILL)
+    # L4 smem is 100 KB, so the tile ceiling is 102_400 B — hardware data, not a constant.
+    assert kernel_plan.tile_bytes == L4.smem_kb * 1024
