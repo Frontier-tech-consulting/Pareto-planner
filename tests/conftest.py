@@ -20,12 +20,12 @@ marker           what it may touch                                          defa
 
 from __future__ import annotations
 
-import importlib.util
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
+from tests._helpers.deps import missing_modules
 from tests._helpers.determinism import frozen_clock
 from tests._helpers.environments import (
     example_environment,
@@ -64,7 +64,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         requires = item.get_closest_marker("requires")
         if requires is None:
             continue
-        missing = [name for name in requires.args if importlib.util.find_spec(name) is None]
+        missing = missing_modules(tuple(requires.args))
         if missing:
             item.add_marker(
                 pytest.mark.skip(reason=f"optional dependency not installed: {missing}")

@@ -17,12 +17,13 @@ Design rules
 
 from __future__ import annotations
 
-import importlib.util
 import os
 from dataclasses import dataclass
 from typing import Any
 
 import pytest
+
+from tests._helpers.deps import missing_modules
 
 #: Hard ceiling for a single live test run, matching the probe tools' guard (USD).
 DEFAULT_BUDGET_USD: float = 2.00
@@ -64,7 +65,7 @@ class LiveGate:
         """Why the gate is closed, or ``None`` when it is open."""
         if os.environ.get(self.env_var) != "1":
             return f"set {self.env_var}=1 to enable ({self.touches})"
-        missing = [m for m in self.requires if importlib.util.find_spec(m) is None]
+        missing = missing_modules(list(self.requires))
         if missing:
             return f"{self.env_var}=1 but missing packages: {missing}"
         return None

@@ -207,3 +207,31 @@ def test_no_test_module_is_left_unfiled_at_the_top_level():
         p.name for p in TESTS_DIR.glob("test_*.py") if p.name != "test_helpers_contract.py"
     )
     assert loose == [], f"move these into tests/<module>/: {loose}"
+
+
+def test_module_availability_never_raises_for_a_dotted_name_with_a_missing_parent():
+    """Regression: ``find_spec("google.cloud.bigquery")`` raised ``ModuleNotFoundError: 'google'``.
+
+    That exception escaped the ``requires`` marker and the live-gate check, so collection itself failed
+    with an INTERNALERROR on the CI job that installs no ``data`` extra — the marker's whole purpose
+    defeated.
+    """
+    from tests._helpers.deps import missing_modules, module_available
+
+    assert module_available("paretoplanner.dataplane") is True
+    assert module_available("definitely_not_a_package_xyz") is False
+    # A dotted name whose parent does not exist: raised before, returns False now.
+    assert module_available("definitely_not_a_package_xyz.sub.deep") is False
+    assert module_available("") is False
+    assert missing_modules(("paretoplanner", "definitely_not_a_package_xyz")) == [
+        "definitely_not_a_package_xyz"
+    ]
+
+
+def test_every_live_gate_requires_entry_resolves_without_raising():
+    """A gate's ``requires`` tuple is evaluated on every collection, so it must be total."""
+    from tests._helpers.deps import module_available
+
+    for gate in LIVE_GATES.values():
+        for name in gate.requires:
+            assert module_available(name) in (True, False)
