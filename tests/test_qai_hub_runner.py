@@ -16,11 +16,13 @@ from paretoplanner.edge import QAI_HUB_AVAILABLE
 from paretoplanner.edge.metrics import GraphRole
 from paretoplanner.edge.qai_hub_runner import (
     QaiHubProfileConfig,
+    SplitS24ProfileConfig,
     audit_from_qai_hub_profile,
     classify_device_kind,
     edge_to_cloud_strategy,
     load_qai_hub_token,
     run_qai_hub_profile,
+    run_split_s24_profile,
 )
 from paretoplanner.evidence import EvidenceStatus, EvidenceStore
 from paretoplanner.evidence.stack import ActivationDtype, DeviceKind, NumericsSpec
@@ -86,7 +88,9 @@ def test_load_qai_hub_token_skips_empty_values_and_prefers_primary(tmp_path, mon
 def test_audit_from_qai_hub_profile_handles_fused_npu_and_partial_delegation():
     # Real S24 QNN DLC shape: 75 NPU ops, fused execution_time=0 per sub-op.
     pure_profile = {
-        "execution_detail": [{"name": f"op_{i}", "compute_unit": "NPU", "execution_time": 0} for i in range(75)]
+        "execution_detail": [
+            {"name": f"op_{i}", "compute_unit": "NPU", "execution_time": 0} for i in range(75)
+        ]
     }
     pure_audit = audit_from_qai_hub_profile(pure_profile)
     assert pure_audit.ops_by_unit == {"npu": 75}
@@ -120,8 +124,7 @@ def test_run_qai_hub_profile_golden_s24_contract_and_store_roundtrip(tmp_path: P
             "estimated_inference_peak_memory": int(200.668 * 1024 * 1024),
         },
         "execution_detail": [
-            {"name": f"htp_op_{i}", "compute_unit": "NPU", "execution_time": 0}
-            for i in range(75)
+            {"name": f"htp_op_{i}", "compute_unit": "NPU", "execution_time": 0} for i in range(75)
         ],
     }
     store = EvidenceStore(tmp_path / "edge.jsonl")
@@ -181,3 +184,73 @@ def test_edge_to_cloud_strategy_blends_measured_s24_and_fused_l4():
     assert edge_only.blended_step_ms == pytest.approx(0.211)
     assert edge_only.blended_usd_per_1m_tokens == 0.0
     assert edge_only.cloud_cost_savings_pct == 100.0
+
+
+class _SplitFakeClient:
+    """Returns distinct PREFILL_CHUNK and DECODE_STEP golden payloads in order."""
+
+    def __init__(self, payloads: list[dict[str, Any]]) -> None:
+        self._payloads = list(payloads)
+        self._compile_idx = 0
+        self._profile_idx = 0
+
+    def submit_compile_job(self, **kwargs: Any) -> _FakeJob:
+        self._compile_idx += 1
+        return _FakeJob(f"comp-{self._compile_idx}")
+
+    def submit_profile_job(self, **kwargs: Any) -> _FakeJob:
+        payload = self._payloads[self._profile_idx]
+        self._profile_idx += 1
+        return _FakeJob(f"prof-{self._profile_idx}", payload)
+
+
+def test_run_split_s24_profile_offline_golden_pair(tmp_path: Path):
+    """Split PREFILL_CHUNK (jg9r4v68g) + DECODE_STEP (jg9r4vvmg) contract, runs without [edge]."""
+    prefill_payload = {
+        "execution_summary": {
+            "estimated_inference_time": 1855,  # 1.855 ms
+            "first_load_time": 1131828,
+            "warm_load_time": 183130,
+            "estimated_inference_peak_memory": int(143.46 * 1024 * 1024),
+        },
+        "execution_detail": [
+            {"name": f"npu_{i}", "compute_unit": "NPU", "execution_time": 0} for i in range(44)
+        ],
+    }
+    decode_payload = {
+        "execution_summary": {
+            "estimated_inference_time": 953,  # 0.953 ms
+            "first_load_time": 911450,
+            "warm_load_time": 161665,
+            "estimated_inference_peak_memory": int(168.95 * 1024 * 1024),
+        },
+        "execution_detail": [
+            {"name": f"npu_{i}", "compute_unit": "NPU", "execution_time": 0} for i in range(40)
+        ],
+    }
+
+    store = EvidenceStore(tmp_path / "split.jsonl")
+    cfg = SplitS24ProfileConfig(
+        graph_parts=16,
+        prefill_seq_len=256,
+        kv_len_start=256,
+        numerics=NumericsSpec(weight_dtype="fp16", activation_dtype=ActivationDtype.FP16),
+    )
+    res = run_split_s24_profile(
+        "prefill.pt",
+        {"x": ((1, 256, 2048), "float32")},
+        "decode.pt",
+        {"x": ((1, 1, 2048), "float32")},
+        config=cfg,
+        store=store,
+        client=_SplitFakeClient([prefill_payload, decode_payload]),
+        device="Samsung Galaxy S24",
+    )
+
+    assert res.prefill.record.config["graph_role"] == GraphRole.PREFILL_CHUNK.value
+    assert res.decode.record.config["graph_role"] == GraphRole.DECODE_STEP.value
+    assert res.projected_prefill_ms == pytest.approx(1.855 * 16)
+    assert res.projected_prefill_tok_s == pytest.approx(round(256 / (29.68 / 1000.0), 1))
+    assert res.projected_decode_ms == pytest.approx(0.953 * 16)
+    assert res.projected_decode_tok_s == pytest.approx(round(1000.0 / 15.248, 1))
+    assert len(store.load_all()) == 2

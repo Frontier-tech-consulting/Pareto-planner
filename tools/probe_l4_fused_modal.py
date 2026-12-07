@@ -74,7 +74,9 @@ def benchmark_l4_fused(d_model: int = 512, n_heads: int = 8, n_layers: int = 2) 
     class TinyEdgeLLM(nn.Module):
         def __init__(self) -> None:
             super().__init__()
-            self.layers = nn.ModuleList([TinyDecodeBlock(d_model, n_heads) for _ in range(n_layers)])
+            self.layers = nn.ModuleList(
+                [TinyDecodeBlock(d_model, n_heads) for _ in range(n_layers)]
+            )
             self.norm = RMSNorm(d_model)
 
         def forward(self, x: torch.Tensor) -> torch.Tensor:

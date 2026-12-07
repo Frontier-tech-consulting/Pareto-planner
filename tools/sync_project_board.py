@@ -88,7 +88,9 @@ def project_meta() -> tuple[str, str, str, dict[str, str]]:
     raise RuntimeError("project has no single-select 'Status' field")
 
 
-def ensure_columns(project_id: str, field_name: str, options: dict[str, str], *, dry_run: bool) -> dict[str, str]:
+def ensure_columns(
+    project_id: str, field_name: str, options: dict[str, str], *, dry_run: bool
+) -> dict[str, str]:
     """Ensure the four board columns exist as Status options, in order.
 
     A project created from the Kanban template ships Todo / In Progress / Done.
@@ -118,7 +120,15 @@ def ensure_columns(project_id: str, field_name: str, options: dict[str, str], *,
 
 def _status_field_id(project_id: str, field_name: str) -> str:
     fields = gh_json(
-        "project", "field-list", str(PROJECT_NUMBER), "--owner", OWNER, "--format", "json", "--limit", "50"
+        "project",
+        "field-list",
+        str(PROJECT_NUMBER),
+        "--owner",
+        OWNER,
+        "--format",
+        "json",
+        "--limit",
+        "50",
     )
     for field in fields.get("fields", []):
         if field.get("name") == field_name:
@@ -206,7 +216,15 @@ def main() -> int:
                 added += 1
                 continue
             created = gh_json(
-                "project", "item-add", str(PROJECT_NUMBER), "--owner", OWNER, "--url", item.url, "--format", "json"
+                "project",
+                "item-add",
+                str(PROJECT_NUMBER),
+                "--owner",
+                OWNER,
+                "--url",
+                item.url,
+                "--format",
+                "json",
             )
             item = SyncItem(
                 number=item.number, url=item.url, column=item.column, item_id=created.get("id")
