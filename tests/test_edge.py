@@ -91,10 +91,10 @@ def test_qai_hub_times_convert_from_microseconds():
     """A missed 1000x here understates latency by three orders of magnitude."""
     metrics = metrics_from_qai_hub(
         {
-            "estimated_inference_time": 25_000,      # 25 ms
-            "first_load_time": 1_200_000,            # 1.2 s
-            "warm_load_time": 300_000,               # 0.3 s
-            "compile_time": 90_000_000,              # 90 s
+            "estimated_inference_time": 25_000,  # 25 ms
+            "first_load_time": 1_200_000,  # 1.2 s
+            "warm_load_time": 300_000,  # 0.3 s
+            "compile_time": 90_000_000,  # 90 s
         },
         graph_role=GraphRole.DECODE_STEP,
     )

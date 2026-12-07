@@ -22,7 +22,13 @@ def test_every_vertical_tier_is_represented_and_cited():
 def test_cuda_sm_gating_separates_l4_h100_and_b200_low_level_adapters():
     # L4 (sm_89): supports PTX/SASS, CUTLASS, CUDA Graphs, Triton, ZML, EFA/NIXL — NOT TMA (sm_90+) or NVFP4 (sm_100+)
     l4_keys = {a.key for a in adapters_for_target("nvidia/ada-l4")}
-    assert {"cuda-ptx-sass", "cuda-graphs-streams", "triton-dsl", "efa-rdma-nixl", "zml-mlir-pjrt"}.issubset(l4_keys)
+    assert {
+        "cuda-ptx-sass",
+        "cuda-graphs-streams",
+        "triton-dsl",
+        "efa-rdma-nixl",
+        "zml-mlir-pjrt",
+    }.issubset(l4_keys)
     assert "hopper-tma-clusters" not in l4_keys
     assert "wafer-nvfp4-fused" not in l4_keys
 
@@ -34,7 +40,9 @@ def test_cuda_sm_gating_separates_l4_h100_and_b200_low_level_adapters():
     assert "sm_100+" in h100_nvfp4.reason
 
     # B200 (sm_100): unlocks WaferBench NVFP4 fused kernels
-    assert check_adapter_compatibility("nvidia/blackwell-b200", "wafer-nvfp4-fused").compatible is True
+    assert (
+        check_adapter_compatibility("nvidia/blackwell-b200", "wafer-nvfp4-fused").compatible is True
+    )
 
 
 def test_cross_vendor_stack_plans_cover_amd_intel_apple_and_qualcomm():

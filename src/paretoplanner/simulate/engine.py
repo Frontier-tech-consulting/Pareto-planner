@@ -131,7 +131,9 @@ def simulate(
     stage-level disaggregated Prefill/Decode partition record.
     """
     arch = resolve_model_arch(workload)
-    prompt_tokens = int((workload.traffic.input_tokens_min + workload.traffic.input_tokens_max) // 2)
+    prompt_tokens = int(
+        (workload.traffic.input_tokens_min + workload.traffic.input_tokens_max) // 2
+    )
     output_tokens = workload.traffic.output_tokens
     batch = workload.traffic.concurrency
     model_name = workload.stages[0].model or workload.name
@@ -376,10 +378,10 @@ def simulate(
                     # A modelled record may never claim an exact-SKU identity: the
                     # environment can declare one, but the number was projected, not
                     # measured on that silicon. G-honesty enforces this.
-                    runtime_stack=dev.runtime_stack().model_copy(
-                        update={"is_exact_target": False}
+                    runtime_stack=dev.runtime_stack().model_copy(update={"is_exact_target": False}),
+                    software=SoftwareInfo(
+                        versions={"simulator": "roofline-v1", "engine": backend_key}
                     ),
-                    software=SoftwareInfo(versions={"simulator": "roofline-v1", "engine": backend_key}),
                     workload=WorkloadFingerprint(
                         profile="single",
                         model=model_name,

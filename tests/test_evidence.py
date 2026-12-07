@@ -42,7 +42,9 @@ def _record(**overrides):
         quality=Quality(eval_suite="mmlu-mini", score=0.71),
         cost=Cost(
             model="cloud_opex",
-            cloud_opex=CloudOpexCost(usd_per_hour=1.1, usd_per_1m_tokens=0.34, price_table_version="2026-11"),
+            cloud_opex=CloudOpexCost(
+                usd_per_hour=1.1, usd_per_1m_tokens=0.34, price_table_version="2026-11"
+            ),
         ),
         verdict=Verdict(gate="pass"),
     )
@@ -86,25 +88,37 @@ def test_capex_arithmetic_monotonicity():
     # Doubling capex raises $/1M tokens but NOT 2x — power cost is fixed and
     # does not scale with hardware spend.
     base = estimate_capex_cost(
-        capex_usd=30_000, amortization_months=36, power_kw=0.6,
-        utilization_pct=70, tokens_per_second=1000.0,
+        capex_usd=30_000,
+        amortization_months=36,
+        power_kw=0.6,
+        utilization_pct=70,
+        tokens_per_second=1000.0,
     )
     double_capex = estimate_capex_cost(
-        capex_usd=60_000, amortization_months=36, power_kw=0.6,
-        utilization_pct=70, tokens_per_second=1000.0,
+        capex_usd=60_000,
+        amortization_months=36,
+        power_kw=0.6,
+        utilization_pct=70,
+        tokens_per_second=1000.0,
     )
     assert double_capex.usd_per_1m_tokens > base.usd_per_1m_tokens
     assert double_capex.usd_per_1m_tokens < 2 * base.usd_per_1m_tokens
     # With power zeroed, the hardware term alone scales exactly 2x:
     hw_only = estimate_capex_cost(
-        capex_usd=30_000, amortization_months=36, power_kw=0.0,
+        capex_usd=30_000,
+        amortization_months=36,
+        power_kw=0.0,
         electricity_usd_per_kwh=0.0,
-        utilization_pct=70, tokens_per_second=1000.0,
+        utilization_pct=70,
+        tokens_per_second=1000.0,
     )
     hw_only_double = estimate_capex_cost(
-        capex_usd=60_000, amortization_months=36, power_kw=0.0,
+        capex_usd=60_000,
+        amortization_months=36,
+        power_kw=0.0,
         electricity_usd_per_kwh=0.0,
-        utilization_pct=70, tokens_per_second=1000.0,
+        utilization_pct=70,
+        tokens_per_second=1000.0,
     )
     assert hw_only_double.usd_per_1m_tokens == pytest.approx(2 * hw_only.usd_per_1m_tokens)
 
@@ -114,8 +128,11 @@ def test_capex_values_are_physically_sane():
     # serving 1000 tok/s: ~$833/mo hardware + ~$63/mo power spread over
     # ~1.84B tokens/mo (1000 tok/s x 3600 x 730.56 h/mo x 0.7) -> ~$0.49/1M.
     cost = estimate_capex_cost(
-        capex_usd=30_000, amortization_months=36, power_kw=0.6,
-        utilization_pct=70, tokens_per_second=1000.0,
+        capex_usd=30_000,
+        amortization_months=36,
+        power_kw=0.6,
+        utilization_pct=70,
+        tokens_per_second=1000.0,
     )
     assert 0.30 < cost.usd_per_1m_tokens < 0.70
 
@@ -147,7 +164,10 @@ def test_store_filter(tmp_path):
 
 def test_min_trust_returns_the_weakest_input():
     assert min_trust(EvidenceStatus.MEASURED, EvidenceStatus.MODELLED) == EvidenceStatus.MODELLED
-    assert min_trust(EvidenceStatus.VENDOR_CLAIM, EvidenceStatus.ARCH_READY) == EvidenceStatus.ARCH_READY
+    assert (
+        min_trust(EvidenceStatus.VENDOR_CLAIM, EvidenceStatus.ARCH_READY)
+        == EvidenceStatus.ARCH_READY
+    )
     assert min_trust(EvidenceStatus.MEASURED) == EvidenceStatus.MEASURED
     assert min_trust() == EvidenceStatus.UNVERIFIED
 
@@ -227,9 +247,7 @@ def test_migration_promotes_only_when_explicitly_trusted(tmp_path):
     counts_untrusted = migrate_v01(src, tmp_path / "out-default.jsonl")
     assert counts_untrusted == {"unverified": 1}
 
-    counts_trusted = migrate_v01(
-        src, tmp_path / "out-trusted.jsonl", trust=EvidenceStatus.MEASURED
-    )
+    counts_trusted = migrate_v01(src, tmp_path / "out-trusted.jsonl", trust=EvidenceStatus.MEASURED)
     assert counts_trusted == {"measured": 1}
     revived = EvidenceStore(tmp_path / "out-trusted.jsonl").load_all()[0]
     assert revived.source.startswith("migrate-v01:trust=")

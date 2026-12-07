@@ -78,8 +78,15 @@ class ModalExecutionPlane:
 
     name = "modal"
 
-    def __init__(self, app_path: str, function_name: str, *, gpu: str = "L4",
-                 timeout_s: int = 1800, env: dict[str, str] | None = None):
+    def __init__(
+        self,
+        app_path: str,
+        function_name: str,
+        *,
+        gpu: str = "L4",
+        timeout_s: int = 1800,
+        env: dict[str, str] | None = None,
+    ):
         self.app_path = app_path
         self.function_name = function_name
         self.gpu = gpu

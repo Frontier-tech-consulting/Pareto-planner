@@ -90,7 +90,9 @@ def _cost_of(record: EvidenceRecord) -> float | None:
 def _dominates(a: FrontierPoint, b: FrontierPoint) -> bool:
     """a dominates b: no worse on any axis and strictly better on one."""
     better_or_equal = (
-        a.quality >= b.quality and a.cost_usd_per_1m <= b.cost_usd_per_1m and a.latency_p95_ms <= b.latency_p95_ms
+        a.quality >= b.quality
+        and a.cost_usd_per_1m <= b.cost_usd_per_1m
+        and a.latency_p95_ms <= b.latency_p95_ms
     )
     strictly_better = (
         a.quality > b.quality
@@ -198,7 +200,9 @@ def amdahl_ceiling(
     if tolerance < 0:
         raise ValueError("tolerance must be non-negative")
     if optimized_component not in component_times_ms:
-        raise KeyError(f"unknown component {optimized_component!r}; have {sorted(component_times_ms)}")
+        raise KeyError(
+            f"unknown component {optimized_component!r}; have {sorted(component_times_ms)}"
+        )
     if optimized_speedup <= 1.0:
         raise ValueError("optimized_speedup must exceed 1.0")
     if measured_e2e_speedup is not None and measured_e2e_speedup <= 1.0:
@@ -223,7 +227,11 @@ def amdahl_ceiling(
 
     # Rule 2: a stated cap must be the cap the share implies. This is the check
     # that rejects the ohlala document's 11.2% share against its 1.06x claim.
-    if stated_cap is not None and share < 1.0 and abs(stated_cap - derived_cap) > tolerance * derived_cap:
+    if (
+        stated_cap is not None
+        and share < 1.0
+        and abs(stated_cap - derived_cap) > tolerance * derived_cap
+    ):
         raise ValueError(
             f"incoherent Amdahl inputs: stated cap {stated_cap:.4f}x != "
             f"1/(1-share) = {derived_cap:.4f}x (share={share:.4f}, "
@@ -231,7 +239,9 @@ def amdahl_ceiling(
         )
 
     # Rule 3: a measured end-to-end speedup may not exceed the ceiling.
-    if measured_e2e_speedup is not None and measured_e2e_speedup > infinite_speedup_cap * (1.0 + tolerance):
+    if measured_e2e_speedup is not None and measured_e2e_speedup > infinite_speedup_cap * (
+        1.0 + tolerance
+    ):
         raise ValueError(
             f"incoherent Amdahl inputs: measured e2e speedup {measured_e2e_speedup:.3f}x "
             f"exceeds the infinite-speedup cap {infinite_speedup_cap:.3f}x "
@@ -268,9 +278,14 @@ class PlannerConstraints:
     budget_usd_per_1m_max: float | None = None
 
     def satisfiable(self, point: FrontierPoint) -> bool:
-        within_latency = self.ttft_p95_ms_max is None or point.latency_p95_ms <= self.ttft_p95_ms_max
+        within_latency = (
+            self.ttft_p95_ms_max is None or point.latency_p95_ms <= self.ttft_p95_ms_max
+        )
         within_quality = self.quality_min is None or point.quality >= self.quality_min
-        within_budget = self.budget_usd_per_1m_max is None or point.cost_usd_per_1m <= self.budget_usd_per_1m_max
+        within_budget = (
+            self.budget_usd_per_1m_max is None
+            or point.cost_usd_per_1m <= self.budget_usd_per_1m_max
+        )
         return within_latency and within_quality and within_budget
 
 
@@ -341,7 +356,9 @@ def build_plan_dossier(
     # A record with a cost and a latency but no cited quality is not scored: it
     # lands in ``unscored`` rather than being handed an invented number.
     dossier.unscored = sorted(
-        r.id for r in records if _quality_of(r) is None and _cost_of(r) is not None and _latency_of(r) is not None
+        r.id
+        for r in records
+        if _quality_of(r) is None and _cost_of(r) is not None and _latency_of(r) is not None
     )
 
     measured = [r for r in eligible if r.provenance is EvidenceStatus.MEASURED]

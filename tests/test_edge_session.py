@@ -20,9 +20,7 @@ import pytest
 # These tests use the real SDK types (not mocks), so they need the [edge] extra.
 # A bare `pip install paretoplanner` must still collect the suite cleanly, hence
 # importorskip rather than a bare import: absent SDK means skip, not ImportError.
-litert_lm = pytest.importorskip(
-    "litert_lm", reason="requires the [edge] extra (litert-lm-api)"
-)
+litert_lm = pytest.importorskip("litert_lm", reason="requires the [edge] extra (litert-lm-api)")
 
 from paretoplanner.edge import (  # noqa: E402 - after importorskip by design
     EdgeRuntime,
@@ -246,11 +244,15 @@ def test_different_backend_configs_produce_distinct_record_identities(tmp_path: 
     info = litert_lm.BenchmarkInfo(0.5, 0.2, 16, 100.0, 32, 20.0)
 
     r1 = run_litert_session(
-        LiteRTSessionConfig(model_path=model, backend=litert_lm.Backend.CPU(thread_count=1), warmup_runs=0),
+        LiteRTSessionConfig(
+            model_path=model, backend=litert_lm.Backend.CPU(thread_count=1), warmup_runs=0
+        ),
         engine_factory=lambda **kw: _FakeEngine(benchmark_info=info, **kw),
     )
     r4 = run_litert_session(
-        LiteRTSessionConfig(model_path=model, backend=litert_lm.Backend.CPU(thread_count=4), warmup_runs=0),
+        LiteRTSessionConfig(
+            model_path=model, backend=litert_lm.Backend.CPU(thread_count=4), warmup_runs=0
+        ),
         engine_factory=lambda **kw: _FakeEngine(benchmark_info=info, **kw),
     )
     assert r1.record.runtime_stack is not None and r4.record.runtime_stack is not None

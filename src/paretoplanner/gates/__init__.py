@@ -45,7 +45,9 @@ class NumericParityGate:
             return GateResult(self.name, False, "both sides must be torch tensors")
         if baseline.shape != candidate.shape:
             return GateResult(
-                self.name, False, f"shape mismatch {tuple(baseline.shape)} vs {tuple(candidate.shape)}"
+                self.name,
+                False,
+                f"shape mismatch {tuple(baseline.shape)} vs {tuple(candidate.shape)}",
             )
 
         a = baseline.detach().float()

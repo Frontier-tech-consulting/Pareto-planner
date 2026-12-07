@@ -88,7 +88,9 @@ def import_bandwidth_csv(csv_path: str | Path, store: EvidenceStore) -> int:
                 quality=Quality(eval_suite="parity@1e-2", score=1.0, baseline_delta=0.0),
                 cost=None,
                 controls=["do_bench L2 flush", "quantiles p20/p50/p80"],
-                verdict=Verdict(gate="pass", notes=f"bandwidth {gbps:.1f} GB/s (p20 {p20:.1f} / p80 {p80:.1f})"),
+                verdict=Verdict(
+                    gate="pass", notes=f"bandwidth {gbps:.1f} GB/s (p20 {p20:.1f} / p80 {p80:.1f})"
+                ),
             )
             store.append(record)
             count += 1

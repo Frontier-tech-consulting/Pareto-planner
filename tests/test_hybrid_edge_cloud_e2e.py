@@ -86,25 +86,69 @@ class Tier:
 
 
 #: Unified-memory devices share one pool with the OS, so the usable fraction is well below 0.9.
-PHONE = Tier("phone", "apple/a18-pro", "Apple A18 Pro (MLX/Metal)", 0.50,
-             0.0, 0.0, 128.0, 1.0, 40.0, 0.05)
-LAPTOP = Tier("laptop", "apple/m4-pro", "Apple M4 Pro (MLX/Metal)", 0.75,
-              0.0, 0.0, 512.0, 3.0, 35.0, 0.10)
+PHONE = Tier(
+    "phone", "apple/a18-pro", "Apple A18 Pro (MLX/Metal)", 0.50, 0.0, 0.0, 128.0, 1.0, 40.0, 0.05
+)
+LAPTOP = Tier(
+    "laptop", "apple/m4-pro", "Apple M4 Pro (MLX/Metal)", 0.75, 0.0, 0.0, 512.0, 3.0, 35.0, 0.10
+)
 #: Host-RAM link (PCIe Gen4/Gen5) and sustained NVMe per generation. NVMe is *not* the host link.
 CLOUD_GENERATIONS = (
-    Tier("cloud-l4", "nvidia/ada-l4", "NVIDIA L4 (Ada, sm_89)", USABLE_VRAM_FRACTION,
-         256.0, 25.0, 2000.0, 3.5, 0.0, 0.0),
-    Tier("cloud-a100", "nvidia/ampere-a100-40gb", "NVIDIA A100-40GB (Ampere, sm_80)",
-         USABLE_VRAM_FRACTION, 512.0, 25.0, 4000.0, 3.5, 0.0, 0.0),
-    Tier("cloud-h100", "nvidia/hopper-h100-sxm", "NVIDIA H100-SXM (Hopper, sm_90)",
-         USABLE_VRAM_FRACTION, 1024.0, 50.0, 8000.0, 7.0, 0.0, 0.0),
-    Tier("cloud-b200", "nvidia/blackwell-b200", "NVIDIA B200 (Blackwell, sm_100)",
-         USABLE_VRAM_FRACTION, 2048.0, 50.0, 16000.0, 7.0, 0.0, 0.0),
+    Tier(
+        "cloud-l4",
+        "nvidia/ada-l4",
+        "NVIDIA L4 (Ada, sm_89)",
+        USABLE_VRAM_FRACTION,
+        256.0,
+        25.0,
+        2000.0,
+        3.5,
+        0.0,
+        0.0,
+    ),
+    Tier(
+        "cloud-a100",
+        "nvidia/ampere-a100-40gb",
+        "NVIDIA A100-40GB (Ampere, sm_80)",
+        USABLE_VRAM_FRACTION,
+        512.0,
+        25.0,
+        4000.0,
+        3.5,
+        0.0,
+        0.0,
+    ),
+    Tier(
+        "cloud-h100",
+        "nvidia/hopper-h100-sxm",
+        "NVIDIA H100-SXM (Hopper, sm_90)",
+        USABLE_VRAM_FRACTION,
+        1024.0,
+        50.0,
+        8000.0,
+        7.0,
+        0.0,
+        0.0,
+    ),
+    Tier(
+        "cloud-b200",
+        "nvidia/blackwell-b200",
+        "NVIDIA B200 (Blackwell, sm_100)",
+        USABLE_VRAM_FRACTION,
+        2048.0,
+        50.0,
+        16000.0,
+        7.0,
+        0.0,
+        0.0,
+    ),
 )
 
 #: Models: an on-device SLM, an edge draft (same architecture on laptop and cloud), and a server
 #: reasoning model. Dims match the published checkpoints.
-SLM = ModelArchSpec(params_b=0.5, num_layers=24, num_heads=14, num_kv_heads=2, head_dim=64, kv_bits=8)
+SLM = ModelArchSpec(
+    params_b=0.5, num_layers=24, num_heads=14, num_kv_heads=2, head_dim=64, kv_bits=8
+)
 DRAFT = MODEL_ARCH_PRESETS["meta-llama/Llama-3.1-8B-Instruct"]
 REASON = MODEL_ARCH_PRESETS["meta-llama/Llama-3.1-70B-Instruct"]
 
@@ -155,8 +199,8 @@ def prefill_tok_s(tier: Tier, model: str) -> float | None:
 def test_generated_kv_block_specs_are_exact():
     """The generated KVBlockSpec values (hand-arithmetic: 2*L*H_kv*d_head*(kv_bits/8)*block)."""
     generated = {
-        "SLM-0.5B": (6144, 98304),       # 2*24*2*64*1, *16
-        "DRAFT-8B": (131072, 2097152),   # 2*32*8*128*2, *16
+        "SLM-0.5B": (6144, 98304),  # 2*24*2*64*1, *16
+        "DRAFT-8B": (131072, 2097152),  # 2*32*8*128*2, *16
         "REASON-70B": (163840, 2621440),  # 2*80*8*128*1, *16
     }
     for name, (per_token, per_block) in generated.items():
@@ -171,7 +215,9 @@ def test_phone_slm_fits_and_admits_many_sequences():
     target = get(tier.target_key)
     spec = kv_spec("SLM-0.5B")
     blocks, reason = blocks_per_gpu(
-        spec, target.mem_capacity_gb, weights_gb(SLM, QUANTS["SLM-0.5B"]),
+        spec,
+        target.mem_capacity_gb,
+        weights_gb(SLM, QUANTS["SLM-0.5B"]),
         usable_vram_fraction=tier.usable_fraction,
     )
     assert reason == "fits_in_vram"
@@ -186,7 +232,9 @@ def test_laptop_draft_fits_but_is_tighter_than_the_phone_budget():
     target = get(tier.target_key)
     spec = kv_spec("DRAFT-8B")
     blocks, reason = blocks_per_gpu(
-        spec, target.mem_capacity_gb, weights_gb(DRAFT, QUANTS["DRAFT-8B"]),
+        spec,
+        target.mem_capacity_gb,
+        weights_gb(DRAFT, QUANTS["DRAFT-8B"]),
         usable_vram_fraction=tier.usable_fraction,
     )
     assert reason == "fits_in_vram"
@@ -266,8 +314,11 @@ def test_phone_tier_verdicts_use_the_phone_prefill_rate():
 def test_handoff_rejects_cross_architecture_escalation():
     """Phone SLM (24L/2kv/64) -> cloud 70B reasoning (80L/8kv/128) is not portable KV: recompute."""
     verdict = handoff_break_even(
-        kv_spec("SLM-0.5B"), kv_spec("REASON-70B"), SEQ_TOKENS,
-        wan_transfer_gbps=PHONE.wan_gbps, server_prefill_tok_s=8000.0,
+        kv_spec("SLM-0.5B"),
+        kv_spec("REASON-70B"),
+        SEQ_TOKENS,
+        wan_transfer_gbps=PHONE.wan_gbps,
+        server_prefill_tok_s=8000.0,
     )
     assert verdict.reason == "incompatible_kv_geometry"
     assert verdict.worth_handoff is False
@@ -280,12 +331,18 @@ def test_handoff_same_model_flips_on_wan_bandwidth():
     recompute; at a 5 GB/s datacentre link it wins.
     """
     slow = handoff_break_even(
-        kv_spec("DRAFT-8B"), kv_spec("DRAFT-8B"), SEQ_TOKENS,
-        wan_transfer_gbps=LAPTOP.wan_gbps, server_prefill_tok_s=8000.0,
+        kv_spec("DRAFT-8B"),
+        kv_spec("DRAFT-8B"),
+        SEQ_TOKENS,
+        wan_transfer_gbps=LAPTOP.wan_gbps,
+        server_prefill_tok_s=8000.0,
     )
     fast = handoff_break_even(
-        kv_spec("DRAFT-8B"), kv_spec("DRAFT-8B"), SEQ_TOKENS,
-        wan_transfer_gbps=5.0, server_prefill_tok_s=8000.0,
+        kv_spec("DRAFT-8B"),
+        kv_spec("DRAFT-8B"),
+        SEQ_TOKENS,
+        wan_transfer_gbps=5.0,
+        server_prefill_tok_s=8000.0,
     )
     assert slow.reason == "not_worth_spilling"
     assert fast.reason == "worth_spilling"
@@ -300,9 +357,14 @@ def test_edge_to_cloud_blended_frontier_prices_the_cascade():
     phone_step = 9.0  # ms/step on the phone SLM (modelled)
     cloud_step = 1.8  # ms/step on the fused L4 pool (from the L4 probe)
     frontier = edge_to_cloud_strategy(
-        phone_step, cloud_step, cloud_usd_per_1m_tokens=0.20,
-        edge_device="apple/a18-pro", cloud_device="nvidia/ada-l4",
-        network_rtt_ms=PHONE.wan_rtt_ms, edge_usd_per_1m_tokens=0.0, provenance="modelled",
+        phone_step,
+        cloud_step,
+        cloud_usd_per_1m_tokens=0.20,
+        edge_device="apple/a18-pro",
+        cloud_device="nvidia/ada-l4",
+        network_rtt_ms=PHONE.wan_rtt_ms,
+        edge_usd_per_1m_tokens=0.0,
+        provenance="modelled",
     )
     assert len(frontier) == 5
     assert frontier[0].edge_fraction == 0.0 and frontier[-1].edge_fraction == 1.0
@@ -363,7 +425,9 @@ def test_modal_live_probe_is_budget_guarded():
 
     gpu, timeout_s = "L4", 300
     assert estimated_cost_usd(gpu, timeout_s) < MODAL_BUDGET_USD
-    plane = ModalExecutionPlane("tools/probe_l4_fused_modal.py", "benchmark_l4_fused", gpu=gpu, timeout_s=timeout_s)
+    plane = ModalExecutionPlane(
+        "tools/probe_l4_fused_modal.py", "benchmark_l4_fused", gpu=gpu, timeout_s=timeout_s
+    )
     result = plane.execute(JobSpec("tools/probe_l4_fused_modal.py", "benchmark_l4_fused"))
     assert result["measured"] is True
     assert result["returncode"] == 0, result.get("stderr", "")[-800:]
@@ -386,25 +450,37 @@ def generated_report() -> str:
         target = get(tier.target_key)
         rate = prefill_tok_s(tier, model)
         blocks, reason = blocks_per_gpu(
-            spec, target.mem_capacity_gb, weights_gb(MODELS[model], QUANTS[model]),
+            spec,
+            target.mem_capacity_gb,
+            weights_gb(MODELS[model], QUANTS[model]),
             usable_vram_fraction=tier.usable_fraction,
         )
-        seqs = max_concurrent_sequences(blocks, SEQ_TOKENS, block_size=spec.block_size) if blocks else 0
+        seqs = (
+            max_concurrent_sequences(blocks, SEQ_TOKENS, block_size=spec.block_size)
+            if blocks
+            else 0
+        )
         verdict = (
             tier_break_even(spec, "nvme", tier.nvme_gb, tier.nvme_gbps, rate).reason
-            if rate is not None else "infeasible"
+            if rate is not None
+            else "infeasible"
         )
         lines.append(
             f"| {tier.generation} | {model} | {spec.kv_bytes_per_token} | {spec.bytes_per_block} "
             f"| {blocks} ({reason}) | {seqs} | {verdict} |"
         )
     lines.append("")
-    lines.append(f"Modal budget: ${MODAL_BUDGET_USD:.2f}; planned live run "
-                 f"${sum(estimated_cost_usd(g, t) for g, t in [('L4', 300), ('A100-40GB', 300)]):.4f}.")
+    lines.append(
+        f"Modal budget: ${MODAL_BUDGET_USD:.2f}; planned live run "
+        f"${sum(estimated_cost_usd(g, t) for g, t in [('L4', 300), ('A100-40GB', 300)]):.4f}."
+    )
     return "\n".join(lines)
 
 
 if __name__ == "__main__":  # pragma: no cover - developer convenience
     print(generated_report())
     print()
-    print("REASON-70B footprint (block-aligned):", kv_footprint_gb(kv_spec("REASON-70B"), SEQ_TOKENS, 1))
+    print(
+        "REASON-70B footprint (block-aligned):",
+        kv_footprint_gb(kv_spec("REASON-70B"), SEQ_TOKENS, 1),
+    )

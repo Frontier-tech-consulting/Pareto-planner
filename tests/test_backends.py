@@ -167,12 +167,12 @@ def test_live_amd_rocm_silicon_matches_backend_matrix():
         "python3 -c 'import json, torch; "
         "assert torch.cuda.is_available() and torch.version.hip; "
         "props = torch.cuda.get_device_properties(0); "
-        "a = torch.randn((64, 64), device=\"cuda\", dtype=torch.float16); "
-        "print(\"PROBE_JSON:\" + json.dumps({"
-        "\"device_name\": props.name, "
-        "\"hip_version\": torch.version.hip, "
-        "\"vram_gb\": round(props.total_memory / (1024**3), 2), "
-        "\"fp16_ok\": bool(torch.isfinite(a @ a).all().item())"
+        'a = torch.randn((64, 64), device="cuda", dtype=torch.float16); '
+        'print("PROBE_JSON:" + json.dumps({'
+        '"device_name": props.name, '
+        '"hip_version": torch.version.hip, '
+        '"vram_gb": round(props.total_memory / (1024**3), 2), '
+        '"fp16_ok": bool(torch.isfinite(a @ a).all().item())'
         "}))'"
     )
     proc = subprocess.run(

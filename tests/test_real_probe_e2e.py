@@ -66,7 +66,9 @@ def estimated_cost_usd(gpu: str, timeout_s: int, runs: int = 1) -> float:
 def _run(cmd: list[str], *, env: dict[str, str] | None = None, timeout: int = 900) -> str:
     merged = dict(os.environ)
     merged.update(env or {})
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=merged, cwd=ROOT)
+    proc = subprocess.run(
+        cmd, capture_output=True, text=True, timeout=timeout, env=merged, cwd=ROOT
+    )
     if proc.returncode != 0:
         raise RuntimeError(f"{' '.join(cmd)} failed ({proc.returncode}): {proc.stderr[-800:]}")
     return proc.stdout
@@ -88,7 +90,7 @@ def probe_modal(gpu: str) -> dict:
     line = next((ln for ln in out.splitlines() if ln.startswith("PROBE_JSON:")), None)
     if line is None:
         raise RuntimeError(f"no PROBE_JSON in modal output:\n{out[-1500:]}")
-    return json.loads(line[len("PROBE_JSON:"):])
+    return json.loads(line[len("PROBE_JSON:") :])
 
 
 def spec(arch, kv_bits: int, block_size: int = 16) -> KVBlockSpec:
@@ -112,8 +114,13 @@ def measured_cloud_target(preset_key: str, probe: dict):
 
 def prefill_tok_s(target, arch, quant: QuantId) -> float | None:
     res = evaluate_roofline(
-        target=target, backend=BACKEND, arch=arch, quant=quant,
-        prompt_tokens=PROMPT_TOKENS, output_tokens=OUTPUT_TOKENS, batch=1,
+        target=target,
+        backend=BACKEND,
+        arch=arch,
+        quant=quant,
+        prompt_tokens=PROMPT_TOKENS,
+        output_tokens=OUTPUT_TOKENS,
+        batch=1,
     )
     return res.prefill_tok_s_per_device if res.feasible else None
 
@@ -147,7 +154,9 @@ def test_host_probe_returns_real_measured_values():
 # ------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.skipif(not PROBE_TESTS, reason="opt-in: set PARETO_PROBE_TESTS=1 (spends Modal budget < $2)")
+@pytest.mark.skipif(
+    not PROBE_TESTS, reason="opt-in: set PARETO_PROBE_TESTS=1 (spends Modal budget < $2)"
+)
 def test_real_configuration_simulation_from_measured_probes():
     host = probe_host()["apple_host"]
     l4 = probe_modal("L4")
@@ -192,15 +201,15 @@ def test_real_configuration_simulation_from_measured_probes():
     for target, probe in ((l4_target, l4), (a100_target, a100)):
         rate = prefill_tok_s(target, DRAFT, QUANTS["draft"])
         assert rate is not None and rate > 0
-        ram = tier_break_even(
-            draft_spec, "host-ram", 1024.0, probe["host_ram_bandwidth_gbs"], rate
-        )
+        ram = tier_break_even(draft_spec, "host-ram", 1024.0, probe["host_ram_bandwidth_gbs"], rate)
         assert ram.tier_capacity_blocks >= 1
         assert isinstance(ram.worth_spilling, bool)
 
     # --- the laptop tier, from the MEASURED M4 numbers ---
     mac_blocks, mac_reason = blocks_per_gpu(
-        draft_spec, host["memory_size_gb"], w_draft,
+        draft_spec,
+        host["memory_size_gb"],
+        w_draft,
         usable_vram_fraction=host["usable_fraction_measured"],
     )
     assert mac_reason == "fits_in_vram"

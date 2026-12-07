@@ -111,9 +111,7 @@ def test_measured_and_modelled_frontiers_are_computed_separately():
 
 
 def test_recommend_refuses_modelled_pool_unless_opt_in():
-    modelled_points, _ = compute_frontier(
-        [_record("sim1", 0.8, 0.3, 150.0, provenance="modelled")]
-    )
+    modelled_points, _ = compute_frontier([_record("sim1", 0.8, 0.3, 150.0, provenance="modelled")])
     assert recommend(modelled_points) is None
     assert recommend(modelled_points, allow_modelled=True) is not None
 

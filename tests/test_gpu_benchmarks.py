@@ -33,15 +33,15 @@ GPU_REQUIRED = pytest.mark.skipif(
 
 def _modal_reachable() -> bool:
     try:
-        result = subprocess.run(
-            ["modal", "--version"], capture_output=True, text=True, timeout=30
-        )
+        result = subprocess.run(["modal", "--version"], capture_output=True, text=True, timeout=30)
         return result.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 
 
-def _run_modal_target(target: str, env_extra: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+def _run_modal_target(
+    target: str, env_extra: dict[str, str] | None = None
+) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     if env_extra:
         env.update(env_extra)

@@ -17,9 +17,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-_spec = importlib.util.spec_from_file_location(
-    "compile_smoke", ROOT / "tools" / "compile_smoke.py"
-)
+_spec = importlib.util.spec_from_file_location("compile_smoke", ROOT / "tools" / "compile_smoke.py")
 compile_smoke = importlib.util.module_from_spec(_spec)
 assert _spec.loader is not None
 _spec.loader.exec_module(compile_smoke)
@@ -108,9 +106,7 @@ def test_rocm_compiles_on_a_hip_host(monkeypatch, no_tokens):
 
 
 def test_a_compile_failure_is_an_error_not_a_skip(monkeypatch, no_tokens):
-    monkeypatch.setattr(
-        compile_smoke, "_import_torch", lambda: _fake_torch(compile_raises=True)
-    )
+    monkeypatch.setattr(compile_smoke, "_import_torch", lambda: _fake_torch(compile_raises=True))
     result = compile_smoke.compile_cuda()
     assert result["status"] == "error"
 
@@ -123,9 +119,7 @@ def test_a_required_target_that_skips_fails(no_torch, no_tokens):
 
 
 def test_an_error_fails_even_when_not_required(monkeypatch, no_tokens):
-    monkeypatch.setattr(
-        compile_smoke, "_import_torch", lambda: _fake_torch(compile_raises=True)
-    )
+    monkeypatch.setattr(compile_smoke, "_import_torch", lambda: _fake_torch(compile_raises=True))
     results = compile_smoke.run(("cuda",), set())
     assert results[0]["status"] == "error"
     assert compile_smoke.failed(results) == results
@@ -136,9 +130,7 @@ def test_main_returns_nonzero_when_a_required_target_skips(no_torch, no_tokens):
 
 
 def test_main_returns_nonzero_on_a_compile_error(monkeypatch, no_tokens):
-    monkeypatch.setattr(
-        compile_smoke, "_import_torch", lambda: _fake_torch(compile_raises=True)
-    )
+    monkeypatch.setattr(compile_smoke, "_import_torch", lambda: _fake_torch(compile_raises=True))
     assert compile_smoke.main(["--target", "cuda"]) == 1
 
 

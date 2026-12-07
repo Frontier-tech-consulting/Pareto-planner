@@ -41,9 +41,7 @@ class QuantFormat:
         if self.bits_per_weight <= 0:
             raise ValueError(f"bits_per_weight must be > 0, got {self.bits_per_weight}")
         if self.quality_retention is not None and not 0.0 <= self.quality_retention <= 1.0:
-            raise ValueError(
-                f"quality_retention must be in [0, 1], got {self.quality_retention}"
-            )
+            raise ValueError(f"quality_retention must be in [0, 1], got {self.quality_retention}")
 
     @property
     def bytes_per_weight(self) -> float:

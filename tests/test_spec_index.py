@@ -93,7 +93,10 @@ def test_a_duplicate_directory_is_flagged(tmp_path):
 
 
 def test_an_unknown_status_is_flagged(tmp_path):
-    assert any("not a live-specs status" in v for v in check_spec_index.check(_fixture(tmp_path, status="DONE")))
+    assert any(
+        "not a live-specs status" in v
+        for v in check_spec_index.check(_fixture(tmp_path, status="DONE"))
+    )
 
 
 def test_roadmap_status_in_the_live_table_is_flagged(tmp_path):
@@ -103,13 +106,19 @@ def test_roadmap_status_in_the_live_table_is_flagged(tmp_path):
 
 def test_a_spec_link_that_is_not_its_spec_md_is_flagged(tmp_path):
     specs = _fixture(tmp_path)
-    readme = (specs / "README.md").read_text().replace("[00-a](00-a/SPEC.md)", "[00-a](00-a/DECISIONS.md)")
+    readme = (
+        (specs / "README.md")
+        .read_text()
+        .replace("[00-a](00-a/SPEC.md)", "[00-a](00-a/DECISIONS.md)")
+    )
     (specs / "README.md").write_text(readme)
     assert any("must be 00-a/SPEC.md" in v for v in check_spec_index.check(specs))
 
 
 def test_implemented_with_a_red_gate_is_flagged(tmp_path):
-    assert any("is not green" in v for v in check_spec_index.check(_fixture(tmp_path, gate_marker="❌")))
+    assert any(
+        "is not green" in v for v in check_spec_index.check(_fixture(tmp_path, gate_marker="❌"))
+    )
 
 
 def test_a_red_gate_masquerading_with_a_check_is_flagged(tmp_path):
@@ -134,7 +143,9 @@ def test_implemented_core_without_a_deferral_heading_is_flagged(tmp_path):
 
 
 def test_deferral_prose_without_a_heading_does_not_satisfy_the_rule(tmp_path):
-    specs = _fixture(tmp_path, status="IMPLEMENTED (core)", deferral_heading=False, deferral_prose=True)
+    specs = _fixture(
+        tmp_path, status="IMPLEMENTED (core)", deferral_heading=False, deferral_prose=True
+    )
     assert any("no deferred scope" in v for v in check_spec_index.check(specs))
 
 

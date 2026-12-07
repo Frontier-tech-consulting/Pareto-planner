@@ -540,7 +540,9 @@ def plan_kv(
         blocks_per_gpu=blocks,
         feasibility=feasibility,
         kv_footprint_gb=kv_footprint_gb(spec, seq_len, batch),
-        max_concurrent_sequences=max_concurrent_sequences(blocks, seq_len, block_size=spec.block_size),
+        max_concurrent_sequences=max_concurrent_sequences(
+            blocks, seq_len, block_size=spec.block_size
+        ),
         tiers=tuple(verdicts),
         provenance=provenance,
     )

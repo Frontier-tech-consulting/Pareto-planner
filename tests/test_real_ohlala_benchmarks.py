@@ -243,12 +243,19 @@ def test_cli_end_to_end_with_real_evidence(tmp_path):
     # honest behavior, verified through the real binary.
     result = subprocess.run(
         [
-            sys.executable, "-m", "paretoplanner.planner.cli", "plan",
-            "--workload", str(PROJECT_ROOT / "examples" / "quickscale-rag.yaml"),
-            "--evidence", str(store_path),
-            "--out", str(tmp_path / "dossier.json"),
+            sys.executable,
+            "-m",
+            "paretoplanner.planner.cli",
+            "plan",
+            "--workload",
+            str(PROJECT_ROOT / "examples" / "quickscale-rag.yaml"),
+            "--evidence",
+            str(store_path),
+            "--out",
+            str(tmp_path / "dossier.json"),
         ],
-        capture_output=True, text=True,
+        capture_output=True,
+        text=True,
         cwd=PROJECT_ROOT,
     )
     assert result.returncode == 0, result.stderr
@@ -267,15 +274,25 @@ def test_amdahl_via_cli_real_numbers(tmp_path):
 
     result = subprocess.run(
         [
-            sys.executable, "-m", "paretoplanner.planner.cli", "plan",
-            "--workload", str(PROJECT_ROOT / "examples" / "quickscale-rag.yaml"),
-            "--evidence", str(store_path),
-            "--amdahl-json", str(breakdown),
-            "--amdahl-component", "scan",
-            "--amdahl-speedup", "2.92",
-            "--out", str(tmp_path / "dossier.json"),
+            sys.executable,
+            "-m",
+            "paretoplanner.planner.cli",
+            "plan",
+            "--workload",
+            str(PROJECT_ROOT / "examples" / "quickscale-rag.yaml"),
+            "--evidence",
+            str(store_path),
+            "--amdahl-json",
+            str(breakdown),
+            "--amdahl-component",
+            "scan",
+            "--amdahl-speedup",
+            "2.92",
+            "--out",
+            str(tmp_path / "dossier.json"),
         ],
-        capture_output=True, text=True,
+        capture_output=True,
+        text=True,
         cwd=PROJECT_ROOT,
     )
     assert result.returncode == 0, result.stderr

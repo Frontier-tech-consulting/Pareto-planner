@@ -40,7 +40,9 @@ def _record(rid, quality, cost_per_1m, ttft_p95, config=None, provenance="measur
         quality=Quality(eval_suite="suite", score=quality),
         cost=Cost(
             model="cloud_opex",
-            cloud_opex=CloudOpexCost(usd_per_hour=1.0, usd_per_1m_tokens=cost_per_1m, price_table_version="t"),
+            cloud_opex=CloudOpexCost(
+                usd_per_hour=1.0, usd_per_1m_tokens=cost_per_1m, price_table_version="t"
+            ),
         ),
         verdict=Verdict(gate="pass"),
     )
@@ -63,7 +65,9 @@ def test_tradeoff_points_coexist():
     # fast dominates cheap (equal quality, cheaper latency, higher cost? no — cost 0.5 > 0.2)
     # cheap is not dominated by fast: cheap wins cost. best dominates fast (equal cost, better quality, equal latency)
     assert "cheap" in ids
-    assert "fast" not in ids  # dominated by best: same latency, higher quality, same cost? cost equal 0.5, quality higher
+    assert (
+        "fast" not in ids
+    )  # dominated by best: same latency, higher quality, same cost? cost equal 0.5, quality higher
     assert "best" in ids
 
 
@@ -79,17 +83,13 @@ def test_constraints_filter_infeasible_points():
     slow_but_cheap = _record("cheap", 0.9, 0.1, 900.0)
     feasible = _record("mid", 0.8, 0.4, 200.0)
     frontier, _ = compute_frontier([slow_but_cheap, feasible])
-    chosen = recommend(
-        frontier, PlannerConstraints(ttft_p95_ms_max=500, quality_min=0.7)
-    )
+    chosen = recommend(frontier, PlannerConstraints(ttft_p95_ms_max=500, quality_min=0.7))
     assert chosen.record_id == "mid"
 
 
 def test_amdahl_ceiling_matches_ohlala_numbers():
     # The measured ohlala case: scan 85 ms of a 760 ms forward, 2.4% scan speedup
-    result = amdahl_ceiling(
-        {"scan": 85.0, "rest": 675.0}, "scan", 3.013 / 2.94
-    )
+    result = amdahl_ceiling({"scan": 85.0, "rest": 675.0}, "scan", 3.013 / 2.94)
     assert result["share_of_total"] == pytest.approx(0.112, abs=0.001)
     assert result["infinite_speedup_cap"] == pytest.approx(760.0 / 675.0, rel=1e-3)
     assert result["infinite_speedup_cap"] == pytest.approx(1.126, abs=0.01)

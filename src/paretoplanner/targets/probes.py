@@ -132,9 +132,7 @@ def probe_rocm() -> ProbeResult:
         handle = handles[0]
         asic = amdsmi.amdsmi_get_gpu_asic_info(handle)
         name = str(asic.get("market_name") or asic.get("device_id") or "amd-gpu")
-        total = int(
-            amdsmi.amdsmi_get_gpu_memory_total(handle, amdsmi.AmdSmiMemoryType.VRAM)
-        )
+        total = int(amdsmi.amdsmi_get_gpu_memory_total(handle, amdsmi.AmdSmiMemoryType.VRAM))
         return ProbeResult(
             isa=ISA.ROCM,
             sdk="amdsmi",
@@ -343,7 +341,11 @@ def probe_vulkan() -> ProbeResult:
         if adapter is None:
             return _unavailable(ISA.VULKAN, "wgpu", "no-device")
         info = getattr(adapter, "info", None)
-        name = str(info.get("device")) if isinstance(info, dict) and info.get("device") else "vulkan-device"
+        name = (
+            str(info.get("device"))
+            if isinstance(info, dict) and info.get("device")
+            else "vulkan-device"
+        )
         return ProbeResult(
             isa=ISA.VULKAN,
             sdk="wgpu",
@@ -379,9 +381,7 @@ def probe_isa(isa: ISA) -> ProbeResult:
     try:
         probe = PROBES[isa]
     except KeyError as exc:
-        raise KeyError(
-            f"no probe for ISA {isa!r}; have {sorted(str(k) for k in PROBES)}"
-        ) from exc
+        raise KeyError(f"no probe for ISA {isa!r}; have {sorted(str(k) for k in PROBES)}") from exc
     return probe()
 
 

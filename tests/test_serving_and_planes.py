@@ -33,15 +33,17 @@ from paretoplanner.workload import WorkloadSpec
 
 def test_serve_command_full_mapping():
     adapter = VllmServingAdapter()
-    argv = adapter.launch({
-        "model": "Qwen/Qwen2.5-7B",
-        "max_num_seqs": 64,
-        "gpu_memory_utilization": 0.92,
-        "enable_prefix_caching": True,
-        "enforce_eager": False,
-        "kv_cache_dtype": "fp8",
-        "block_size": 16,
-    })
+    argv = adapter.launch(
+        {
+            "model": "Qwen/Qwen2.5-7B",
+            "max_num_seqs": 64,
+            "gpu_memory_utilization": 0.92,
+            "enable_prefix_caching": True,
+            "enforce_eager": False,
+            "kv_cache_dtype": "fp8",
+            "block_size": 16,
+        }
+    )
     # Positional model first; every mapped key present exactly once with its
     # value; bool False emits nothing; ordering is deterministic (map order).
     assert argv[:3] == ["vllm", "serve", "Qwen/Qwen2.5-7B"]
@@ -67,15 +69,17 @@ def test_serve_command_full_mapping():
     }
     assert "--enforce-eager" not in argv
     # Deterministic across calls:
-    assert argv == adapter.launch({
-        "model": "Qwen/Qwen2.5-7B",
-        "max_num_seqs": 64,
-        "gpu_memory_utilization": 0.92,
-        "enable_prefix_caching": True,
-        "enforce_eager": False,
-        "kv_cache_dtype": "fp8",
-        "block_size": 16,
-    })
+    assert argv == adapter.launch(
+        {
+            "model": "Qwen/Qwen2.5-7B",
+            "max_num_seqs": 64,
+            "gpu_memory_utilization": 0.92,
+            "enable_prefix_caching": True,
+            "enforce_eager": False,
+            "kv_cache_dtype": "fp8",
+            "block_size": 16,
+        }
+    )
 
 
 def test_serve_command_rejects_unknown_keys():
@@ -172,6 +176,7 @@ def test_local_plane_rejects_job_spec():
 def test_modal_plane_lazy_import_error_is_actionable():
     pytest.importorskip("shutil", reason="stdlib")
     import shutil
+
     if shutil.which("modal") is not None:
         pytest.skip("modal installed; the lazily-guarded path is not exercised here")
     plane = ModalExecutionPlane("app.py", "sweep")
@@ -187,7 +192,9 @@ def test_modal_plane_rejects_in_process_callables():
 
 def test_plane_for_factory():
     assert plane_for("local").name == "local"
-    modal_plane = plane_for("modal", app_path="infra/app.py", function_name="sweep", gpu="A100-40GB")
+    modal_plane = plane_for(
+        "modal", app_path="infra/app.py", function_name="sweep", gpu="A100-40GB"
+    )
     assert isinstance(modal_plane, ModalExecutionPlane)
     assert modal_plane.gpu == "A100-40GB"
     with pytest.raises(ValueError, match="unknown execution plane"):
@@ -201,7 +208,8 @@ def test_sweep_to_frontier_end_to_end(tmp_path):
     """The Phase-0 pipeline with the real adapter and real planner: sweep cells
     -> priced records -> 3D frontier -> recommendation honoring constraints."""
     workload = WorkloadSpec.single_model(
-        "sweep", "Qwen/Qwen2.5-0.5B",
+        "sweep",
+        "Qwen/Qwen2.5-0.5B",
         constraints={"ttft_p95_ms_max": 500, "quality_score_min": 0.6},
     )
     adapter = VllmServingAdapter()
@@ -218,23 +226,27 @@ def test_sweep_to_frontier_end_to_end(tmp_path):
         tok_s = 400.0 + 30.0 * seqs
         ttft = 900.0 - 8.0 * seqs - (150.0 if cached else 0.0)
         cost_block = cost_from_bench({"output_throughput": tok_s}, 1.1, price_table_version="test")
-        store.append(EvidenceRecord(
-            spec_ref="specs/test-sweep",
-            layer="L2",
-            provenance="modelled",
-            source="test-sweep:synthetic",
-            device=DeviceInfo(vendor="cpu", name="mock-sweep"),
-            software=SoftwareInfo(versions={"vllm": "0.32"}),
-            workload=WorkloadFingerprint(profile="single", model="Qwen/Qwen2.5-0.5B"),
-            config=cell.config,
-            metrics=Metrics(
-                ttft_p50_ms=ttft * 0.6, ttft_p95_ms=ttft,
-                itl_p50_ms=1000.0 / tok_s, tok_s_per_gpu=tok_s,
-            ),
-            quality=Quality(eval_suite="mock-suite", score=0.75 + 0.001 * i),
-            cost=Cost(model="cloud_opex", cloud_opex=cost_block),
-            verdict=Verdict(gate="pass"),
-        ))
+        store.append(
+            EvidenceRecord(
+                spec_ref="specs/test-sweep",
+                layer="L2",
+                provenance="modelled",
+                source="test-sweep:synthetic",
+                device=DeviceInfo(vendor="cpu", name="mock-sweep"),
+                software=SoftwareInfo(versions={"vllm": "0.32"}),
+                workload=WorkloadFingerprint(profile="single", model="Qwen/Qwen2.5-0.5B"),
+                config=cell.config,
+                metrics=Metrics(
+                    ttft_p50_ms=ttft * 0.6,
+                    ttft_p95_ms=ttft,
+                    itl_p50_ms=1000.0 / tok_s,
+                    tok_s_per_gpu=tok_s,
+                ),
+                quality=Quality(eval_suite="mock-suite", score=0.75 + 0.001 * i),
+                cost=Cost(model="cloud_opex", cloud_opex=cost_block),
+                verdict=Verdict(gate="pass"),
+            )
+        )
 
     records = store.load_all()
     frontier, dominated = compute_frontier(records)

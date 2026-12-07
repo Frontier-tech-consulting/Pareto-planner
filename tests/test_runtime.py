@@ -154,7 +154,9 @@ def test_handoff_break_even_flips_on_wan_bandwidth():
 
 def test_handoff_rejects_incompatible_kv_geometry():
     other = KVBlockSpec(num_layers=64, num_kv_heads=8, head_dim=128, kv_bits=16, block_size=16)
-    verdict = handoff_break_even(SPEC, other, 4096, wan_transfer_gbps=1.0, server_prefill_tok_s=2000.0)
+    verdict = handoff_break_even(
+        SPEC, other, 4096, wan_transfer_gbps=1.0, server_prefill_tok_s=2000.0
+    )
     assert verdict.reason == "incompatible_kv_geometry"
     assert verdict.worth_handoff is False
     # Same geometry but a different kv_bits is also incompatible (block reuse is numerically invalid).

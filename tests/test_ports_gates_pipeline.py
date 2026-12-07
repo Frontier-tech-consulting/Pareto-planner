@@ -78,7 +78,9 @@ def test_mock_pipeline_end_to_end_under_two_seconds(tmp_path):
         quality=Quality(eval_suite="mock-suite", score=0.5),
         cost=Cost(
             model="cloud_opex",
-            cloud_opex=CloudOpexCost(usd_per_hour=0.0, usd_per_1m_tokens=0.1, price_table_version="mock"),
+            cloud_opex=CloudOpexCost(
+                usd_per_hour=0.0, usd_per_1m_tokens=0.1, price_table_version="mock"
+            ),
         ),
         verdict=Verdict(gate="pass"),
     )

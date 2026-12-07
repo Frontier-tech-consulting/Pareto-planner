@@ -69,7 +69,9 @@ def test_lmcache_env():
 def test_kvbm_env_emits_sizes_and_block_override():
     env = kvbm_env(SPEC, host_gb=128.0, disk_gb=256.0, disk_dir="/mnt/kvbm")
     # 128 GB / 2097152 B = 61035 blocks (the block-count override wins in KVBM).
-    assert env["DYN_KVBM_CPU_CACHE_OVERRIDE_NUM_BLOCKS"] == str(int(128.0 * 1e9 // SPEC.bytes_per_block))
+    assert env["DYN_KVBM_CPU_CACHE_OVERRIDE_NUM_BLOCKS"] == str(
+        int(128.0 * 1e9 // SPEC.bytes_per_block)
+    )
     assert env["DYN_KVBM_CPU_CACHE_GB"] == "128.0"
     assert env["DYN_KVBM_DISK_CACHE_GB"] == "256.0"
     assert env["DYN_KVBM_DISK_CACHE_DIR"] == "/mnt/kvbm"

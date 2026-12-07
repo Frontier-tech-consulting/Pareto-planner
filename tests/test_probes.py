@@ -218,7 +218,9 @@ def test_probe_isa_keeps_the_requested_isa_and_reads_the_vendor(
         device_type = "gpu"
         global_mem_size = 8 * 1024**3
 
-    monkeypatch.setitem(sys.modules, "dpctl", types.SimpleNamespace(get_devices=lambda: [_Device()]))
+    monkeypatch.setitem(
+        sys.modules, "dpctl", types.SimpleNamespace(get_devices=lambda: [_Device()])
+    )
     sycl = probe_isa(ISA.SYCL)
     oneapi = probe_isa(ISA.ONEAPI)
     assert sycl.isa is ISA.SYCL

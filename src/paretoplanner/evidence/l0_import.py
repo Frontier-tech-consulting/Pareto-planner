@@ -166,9 +166,7 @@ def import_l0_jsonl(
 
             key_tuple = row.key.as_tuple()
             if key_tuple in seen_keys:
-                raise ValueError(
-                    f"{path}:{line_no}: duplicate L0 evidence key {key_tuple!r}"
-                )
+                raise ValueError(f"{path}:{line_no}: duplicate L0 evidence key {key_tuple!r}")
             seen_keys.add(key_tuple)
 
             record = l0_row_to_record(row)

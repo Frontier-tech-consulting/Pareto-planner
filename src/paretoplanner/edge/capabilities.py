@@ -175,9 +175,7 @@ def litert_backend_classes() -> dict[str, type]:
         return {}
     backend = litert_lm.Backend
     return {
-        name: getattr(backend, name)
-        for name in ("CPU", "GPU", "NPU")
-        if hasattr(backend, name)
+        name: getattr(backend, name) for name in ("CPU", "GPU", "NPU") if hasattr(backend, name)
     }
 
 
@@ -197,16 +195,22 @@ def probe_sdk_constructible(name: str) -> BackendProbe:
     """
     if not LITERT_LM_AVAILABLE:
         return BackendProbe(
-            name.lower(), False, ProbeLayer.SDK_CONSTRUCTIBLE,
-            "litert_lm not installed", FailureReason.NOT_INSTALLED,
+            name.lower(),
+            False,
+            ProbeLayer.SDK_CONSTRUCTIBLE,
+            "litert_lm not installed",
+            FailureReason.NOT_INSTALLED,
         )
 
     classes = litert_backend_classes()
     ctor = classes.get(name.upper())
     if ctor is None:
         return BackendProbe(
-            name, False, ProbeLayer.SDK_CONSTRUCTIBLE,
-            f"no backend named {name!r} in the SDK", FailureReason.UNKNOWN_BACKEND,
+            name,
+            False,
+            ProbeLayer.SDK_CONSTRUCTIBLE,
+            f"no backend named {name!r} in the SDK",
+            FailureReason.UNKNOWN_BACKEND,
         )
 
     # Canonical name is the class name lowercased, matching Backend.get_name().
@@ -226,14 +230,22 @@ def probe_sdk_constructible(name: str) -> BackendProbe:
         return BackendProbe(canonical, False, ProbeLayer.SDK_CONSTRUCTIBLE, message, reason, ctor)
     except Exception as exc:  # pragma: no cover - defensive
         return BackendProbe(
-            canonical, False, ProbeLayer.SDK_CONSTRUCTIBLE,
-            f"{type(exc).__name__}: {exc}", FailureReason.RUNTIME_ERROR, ctor,
+            canonical,
+            False,
+            ProbeLayer.SDK_CONSTRUCTIBLE,
+            f"{type(exc).__name__}: {exc}",
+            FailureReason.RUNTIME_ERROR,
+            ctor,
         )
 
     # Report the name the SDK itself gives, so the string cannot drift.
     return BackendProbe(
-        backend_name(instance), True, ProbeLayer.SDK_CONSTRUCTIBLE,
-        repr(instance), FailureReason.OK, ctor,
+        backend_name(instance),
+        True,
+        ProbeLayer.SDK_CONSTRUCTIBLE,
+        repr(instance),
+        FailureReason.OK,
+        ctor,
     )
 
 
@@ -325,8 +337,7 @@ class CapabilityMatrix:
                 )
             elif not documented and probe.available:
                 notes.append(
-                    f"{probe.backend}: documented unavailable on {host.system} "
-                    "but probe succeeded"
+                    f"{probe.backend}: documented unavailable on {host.system} but probe succeeded"
                 )
         return cls(host=host, disagreements=tuple(notes))
 
