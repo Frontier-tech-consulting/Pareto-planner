@@ -21,9 +21,11 @@ from paretoplanner.simulate.calibrate import CalibrationReport, calibrate_effici
 from paretoplanner.simulate.efficiencies import stage_efficiencies
 from paretoplanner.standards import StageIntent
 from paretoplanner.targets import BACKENDS, TARGETS, get, get_backend
+from paretoplanner.targets.backends import resolve as resolve_backend
 from paretoplanner.targets.dsl_lowering import (
     BackendEfficiencyPlugin,
     LoweredPlan,
+    LoweringMissError,
     LoweringRegistry,
     resolve_lowering,
 )
@@ -43,8 +45,16 @@ def _digest(records) -> str:
 def test_registry_basis_equals_backend_efficiency_for_every_registered_pair():
     """Criterion 3, proved exhaustively: the seam returns exactly what the roofline read before."""
     checked = 0
+    incompatible = 0
     for target in TARGETS.values():
         for backend in BACKENDS.values():
+            if not resolve_backend(target, backend).compatible:
+                # An invalid triple must fail closed, not fall back to a default.
+                with pytest.raises(LoweringMissError) as miss:
+                    stage_efficiencies(target, backend)
+                assert miss.value.reason == "incompatible_triple"
+                incompatible += 1
+                continue
             eff = stage_efficiencies(target, backend)
             assert eff.prefill_efficiency == float(backend.efficiency.get("prefill", 0.5)), (
                 target.key,
@@ -56,7 +66,10 @@ def test_registry_basis_equals_backend_efficiency_for_every_registered_pair():
             )
             assert eff.basis in ("backend_default", "lowering_plugin")
             checked += 1
-    assert checked >= 200  # the full matrix, not a sample
+    # The full matrix, not a sample: every pair is either priced or rejected with a named reason.
+    total = len(TARGETS) * len(BACKENDS)
+    assert checked + incompatible == total
+    assert checked > 0 and incompatible > 0
 
 
 def test_calibrated_fit_outranks_both_plugin_and_backend_default():

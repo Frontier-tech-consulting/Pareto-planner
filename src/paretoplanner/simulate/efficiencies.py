@@ -25,7 +25,7 @@ from typing import Any, Literal
 from paretoplanner.simulate.calibrate import CalibrationReport
 from paretoplanner.standards import StageIntent
 from paretoplanner.targets import ISATarget, RuntimeBackend
-from paretoplanner.targets.dsl_lowering import LoweredPlan, LoweringMissError, resolve_lowering
+from paretoplanner.targets.dsl_lowering import LoweredPlan, resolve_lowering
 
 #: Which source supplied the efficiencies the roofline consumed.
 EfficiencyBasis = Literal["calibrated", "lowering_plugin", "backend_default"]
@@ -57,12 +57,28 @@ class StageEfficiencies:
 
 def _lower(
     target: ISATarget, backend: RuntimeBackend, intent: StageIntent, quant: Any | None
-) -> LoweredPlan | None:
-    """Resolve one stage through the registry, returning ``None`` when no plugin can price it."""
-    try:
-        return resolve_lowering(target, backend, intent, quant=quant)
-    except (LoweringMissError, KeyError, ValueError):
-        return None
+) -> LoweredPlan:
+    """Resolve one stage through the registry, letting a miss propagate.
+
+    A miss is never swallowed: ``incompatible_triple`` means the pair is physically invalid, and
+    ``no_lowering_plugin`` means the registry is misconfigured (``BackendEfficiencyPlugin`` is always
+    registered for prefill/decode). Both must reach the caller with their named reason and candidate
+    list, because a silent fallback to ``0.5``/``0.65`` is exactly the "no silent defaults" violation
+    the repository forbids.
+
+    Args:
+        target: The silicon the stage would run on.
+        backend: The runtime backend.
+        intent: The stage to price.
+        quant: Optional quantisation, forwarded to compatibility checks and the plugins.
+
+    Returns:
+        The plugin's :class:`~paretoplanner.targets.dsl_lowering.LoweredPlan`.
+
+    Raises:
+        LoweringMissError: When the triple is incompatible or no plugin serves the stage.
+    """
+    return resolve_lowering(target, backend, intent, quant=quant)
 
 
 def stage_efficiencies(
@@ -116,8 +132,8 @@ def stage_efficiencies(
             decode_plan=decode_plan,
         )
     return StageEfficiencies(
-        prefill_efficiency=prefill_eff,
-        decode_efficiency=decode_eff,
+        prefill_efficiency=prefill_plan.eff_flops,
+        decode_efficiency=decode_plan.eff_bw,
         basis="lowering_plugin" if plugin_bound else "backend_default",
         prefill_plan=prefill_plan,
         decode_plan=decode_plan,
