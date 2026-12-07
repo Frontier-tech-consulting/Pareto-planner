@@ -74,10 +74,12 @@ kv-offload = [
 #   flash-attn-4                   — Blackwell-first CuTe-DSL kernels (arXiv:2603.05451)
 #   triton                         — Python-embedded GPU compiler (CUDA + ROCm)
 kernel-cuda = [
+    "einops>=0.8",
     "flashinfer-python>=0.7,<0.8",
     "flash-attn>=2.8,<3",
 ]
 kernel-cuda-fa4 = [
+    "einops>=0.8",
     "flash-attn-4>=4.0.0b42",
 ]
 kernel-triton = [

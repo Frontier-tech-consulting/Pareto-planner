@@ -6,6 +6,7 @@ platforms where the package cannot even be imported (macOS dev loop, GPU-less CI
 
 from __future__ import annotations
 
+import importlib.util
 import types
 
 import pytest
@@ -19,14 +20,18 @@ from paretoplanner.standards import (
     VendorStageMapping,
     hardware_supports_backend,
     host_platform_tag,
+    kernel_submodules,
     load_kernel_backend,
+    load_kernel_submodule,
     missing_intents,
     platform_supports_backend,
     probe_kernel_backend,
     rank_backends_for_target,
     register_kernel_backends,
+    resolve_stage_callable,
     stage_intent_of_symbol,
     stage_intents_of_symbol,
+    stage_symbols_for,
     vendor_mapping,
 )
 
@@ -167,14 +172,12 @@ def test_flash_attn_4_declares_cute_decode_and_blockscaled_capabilities():
     assert fa4.min_compute_capability == (10, 0)
     assert fa4.paged_kv_cache is True
     assert fa4.block_scaled is True
-    assert (
-        stage_intent_of_symbol("flash-attn-4", "flash_attn.cute.flash_fwd_decode_sm100")
-        is StageIntent.DECODE
-    )
-    assert (
-        stage_intent_of_symbol("flash-attn-4", "flash_attn.cute.interface.flash_attn_func")
-        is StageIntent.PREFILL
-    )
+    # The CuTe entrypoint is stage-agnostic (the kernel is selected internally), and the dedicated
+    # decode kernel module is declared at module granularity.
+    with pytest.raises(ValueError, match="stage-agnostic"):
+        stage_intent_of_symbol("flash-attn-4", "cute.interface.flash_attn_func")
+    assert "cute.flash_fwd_decode_sm100" in kernel_submodules("flash-attn-4")
+    assert kernel_submodules("flash-attn-4")["cute.flash_fwd_decode_sm100"] == (StageIntent.DECODE,)
 
 
 def test_backend_ranking_follows_the_hardware_envelope():
@@ -274,3 +277,157 @@ def test_load_kernel_backend_gates_hardware_platform_and_install():
         platform_tag="linux_x86_64",
     )
     assert loaded is fake_module
+
+
+def test_flash_attn_declares_the_real_submodule_tree():
+    tree = kernel_submodules("flash-attn")
+    # Modules verified against Dao-AILab/flash-attention (2026-12-07).
+    assert tree["cute"] == (StageIntent.PREFILL, StageIntent.DECODE)
+    assert tree["flash_attn_interface"] == (StageIntent.PREFILL, StageIntent.DECODE)
+    assert tree["bert_padding"] == (StageIntent.PREPROCESS, StageIntent.POSTPROCESS)
+    assert tree["modules.mha"] == (StageIntent.PREFILL, StageIntent.DECODE)
+    # Present in the package but not stage APIs: mapping them would be a provenance lie.
+    for not_a_stage in (
+        "modules.block",
+        "modules.mlp",
+        "ops",
+        "losses",
+        "models",
+        "layers",
+        "utils",
+    ):
+        assert tree[not_a_stage] == (), not_a_stage
+
+    assert stage_symbols_for("flash-attn", StageIntent.PREPROCESS) == (
+        "bert_padding.unpad_input",
+        "bert_padding.unpad_input_for_concatenated_sequences",
+    )
+    assert stage_symbols_for("flash-attn", StageIntent.POSTPROCESS) == ("bert_padding.pad_input",)
+    # flash-attn therefore covers 4 of the 5 published stages; ETL genuinely has no kernel API.
+    assert stage_symbols_for("flash-attn", StageIntent.ETL) == ()
+
+    with pytest.raises(KeyError, match="does not declare submodule"):
+        load_kernel_submodule("flash-attn", "not_a_module", finder=lambda _n: object())
+
+
+def test_resolve_stage_callable_imports_the_real_submodule_and_binds_the_library_callable():
+    imported: list[str] = []
+
+    def _importer(dotted: str):
+        imported.append(dotted)
+        if dotted == "flash_attn.bert_padding":
+            module = types.ModuleType(dotted)
+            module.unpad_input = lambda hidden, mask: (hidden, mask)  # the library's own function
+            module.unpad_input_for_concatenated_sequences = lambda h, m: (h, m)
+            module.pad_input = lambda h, i, b, s: h
+            return module
+        raise AssertionError(f"unexpected import {dotted}")
+
+    fn = resolve_stage_callable(
+        "flash-attn",
+        StageIntent.PREPROCESS,
+        target="nvidia/ada-l4",
+        finder=lambda _n: object(),
+        importer=_importer,
+        platform_tag="linux_x86_64",
+    )
+    # The imported module is the declared one, and the returned object is its real function.
+    assert imported == ["flash_attn.bert_padding"]
+    assert callable(fn)
+    assert fn("h", "m") == ("h", "m")
+
+    pad = resolve_stage_callable(
+        "flash-attn",
+        StageIntent.POSTPROCESS,
+        finder=lambda _n: object(),
+        importer=_importer,
+        platform_tag="linux_x86_64",
+    )
+    assert pad("h", "i", 1, 2) == "h"
+
+
+def test_load_kernel_submodule_uses_the_package_root_for_init():
+    imported: list[str] = []
+
+    def _importer(dotted: str):
+        imported.append(dotted)
+        return types.ModuleType(dotted)
+
+    mod = load_kernel_submodule(
+        "flashinfer",
+        "__init__",
+        finder=lambda _n: object(),
+        importer=_importer,
+        platform_tag="linux_x86_64",
+    )
+    assert imported == ["flashinfer"]
+    assert mod.__name__ == "flashinfer"
+
+
+def test_resolve_stage_callable_fails_closed_on_every_gate():
+    boom = lambda _n: object()  # noqa: E731
+
+    # No declared symbol for the stage.
+    with pytest.raises(KeyError, match="declares no symbol for stage 'etl'"):
+        resolve_stage_callable("flash-attn", StageIntent.ETL, finder=boom)
+
+    # Hardware gate wins over everything else.
+    with pytest.raises(KernelBackendUnavailable) as hw:
+        resolve_stage_callable(
+            "flash-attn-4",
+            StageIntent.DECODE,
+            target="nvidia/ada-l4",
+            finder=boom,
+            importer=lambda _n: types.ModuleType("x"),
+        )
+    assert hw.value.reason == "hardware_unsupported"
+
+    # Vendor rename surfaces as AttributeError naming the module, never as a silent fallback.
+    def _importer(dotted: str):
+        module = types.ModuleType(dotted)
+        module.something_else = lambda: None
+        return module
+
+    with pytest.raises(AttributeError, match="has no attribute 'pad_input'"):
+        resolve_stage_callable(
+            "flash-attn",
+            StageIntent.POSTPROCESS,
+            finder=boom,
+            importer=_importer,
+            platform_tag="linux_x86_64",
+        )
+
+    # A declared symbol that resolves to a non-callable is a standards violation.
+    def _noncallable(dotted: str):
+        module = types.ModuleType(dotted)
+        module.pad_input = "not a function"
+        return module
+
+    with pytest.raises(TypeError, match="resolved to a non-callable"):
+        resolve_stage_callable(
+            "flash-attn",
+            StageIntent.POSTPROCESS,
+            finder=boom,
+            importer=_noncallable,
+            platform_tag="linux_x86_64",
+        )
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("torch") is None,
+    reason="torch not installed; run with `uv run --with torch --with einops pytest`",
+)
+def test_torch_sdpa_resolves_a_real_callable_from_the_installed_package():
+    """Real import, no fakes: prove the loader returns torch's own function."""
+    fn = resolve_stage_callable(
+        "torch-sdpa",
+        StageIntent.PREFILL,
+        platform_tag=host_platform_tag(),
+    )
+    assert callable(fn)
+    assert fn.__name__ == "scaled_dot_product_attention"
+    # Stage-agnostic by declaration, so the same callable serves decode too.
+    same = resolve_stage_callable(
+        "torch-sdpa", StageIntent.DECODE, platform_tag=host_platform_tag()
+    )
+    assert same is fn

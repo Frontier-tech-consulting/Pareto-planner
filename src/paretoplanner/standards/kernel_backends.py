@@ -145,12 +145,8 @@ _FLASH_ATTN_4 = KernelBackendSpec(
     import_name="flash_attn",
     stage_symbols=MappingProxyType(
         {
-            StageIntent.PREFILL: (
-                "flash_attn.cute.interface.flash_attn_func",
-                "flash_attn.cute.flash_fwd_sm100",
-                "flash_attn.cute.flash_fwd_sm120",
-            ),
-            StageIntent.DECODE: ("flash_attn.cute.flash_fwd_decode_sm100",),
+            StageIntent.PREFILL: ("cute.interface.flash_attn_func",),
+            StageIntent.DECODE: ("cute.interface.flash_attn_func",),
         }
     ),
     requires_isas=(ISA.CUDA,),
@@ -179,6 +175,13 @@ _FLASH_ATTN = KernelBackendSpec(
                 "flash_attn_interface.flash_attn_func",
             ),
             StageIntent.DECODE: ("flash_attn_interface.flash_attn_with_kvcache",),
+            # Ragged packing/unpacking: the repo's bert_padding utility is a real pre/postprocess
+            # stage API, not a model component.
+            StageIntent.PREPROCESS: (
+                "bert_padding.unpad_input",
+                "bert_padding.unpad_input_for_concatenated_sequences",
+            ),
+            StageIntent.POSTPROCESS: ("bert_padding.pad_input",),
         }
     ),
     requires_isas=(ISA.CUDA,),
@@ -272,6 +275,101 @@ _TORCH_SDPA = KernelBackendSpec(
 KERNEL_BACKENDS: MappingProxyType[str, KernelBackendSpec] = MappingProxyType(
     {spec.key: spec for spec in (_FLASH_ATTN_4, _FLASH_ATTN, _FLASHINFER, _TRITON, _TORCH_SDPA)}
 )
+
+
+#: Declared submodule tree per backend, verified against each package's repository (2026-12-07).
+#:
+#: The value for each entry is the set of standard stages that submodule actually serves. An empty
+#: set is a deliberate statement: the module exists but is *not* a stage API (model builders,
+#: fused element-wise kernels, training losses), so mapping it to a stage would be a provenance lie.
+KERNEL_SUBMODULES: MappingProxyType[str, MappingProxyType[str, tuple[StageIntent, ...]]] = (
+    MappingProxyType(
+        {
+            "flash-attn": MappingProxyType(
+                {
+                    # CuTe-DSL kernels (FA-3/FA-4 lineage): forward per arch + dedicated decode.
+                    "cute": (StageIntent.PREFILL, StageIntent.DECODE),
+                    # FA-2/FA-3 dispatch surface.
+                    "flash_attn_interface": (StageIntent.PREFILL, StageIntent.DECODE),
+                    # Triton attention fallback.
+                    "flash_attn_triton": (StageIntent.PREFILL, StageIntent.DECODE),
+                    # MHA.forward dispatches to the kernel per mode.
+                    "modules.mha": (StageIntent.PREFILL, StageIntent.DECODE),
+                    # Ragged pack/unpack around the kernel.
+                    "bert_padding": (StageIntent.PREPROCESS, StageIntent.POSTPROCESS),
+                    # Present in the package, not stage APIs:
+                    "modules.block": (),
+                    "modules.embedding": (),
+                    "modules.mlp": (),
+                    "ops": (),
+                    "ops.triton": (),
+                    "losses": (),
+                    "models": (),
+                    "layers": (),
+                    "utils": (),
+                    "flash_blocksparse_attention": (),
+                }
+            ),
+            "flash-attn-4": MappingProxyType(
+                {
+                    "cute": (StageIntent.PREFILL, StageIntent.DECODE),
+                    "cute.interface": (StageIntent.PREFILL, StageIntent.DECODE),
+                    # Per-architecture forward kernels (module granularity: a kernel module is not
+                    # itself a callable, but it is the implementation of that stage).
+                    "cute.flash_fwd_sm100": (StageIntent.PREFILL,),
+                    "cute.flash_fwd_sm120": (StageIntent.PREFILL,),
+                    "cute.flash_fwd_sm90": (StageIntent.PREFILL,),
+                    "cute.flash_fwd_decode_sm100": (StageIntent.DECODE,),
+                    "cute.paged_kv": (StageIntent.DECODE,),
+                    "cute.blockscaled_utils": (),
+                    "bert_padding": (StageIntent.PREPROCESS, StageIntent.POSTPROCESS),
+                }
+            ),
+            "flashinfer": MappingProxyType({"__init__": (StageIntent.PREFILL, StageIntent.DECODE)}),
+            "triton": MappingProxyType({"__init__": ()}),
+            "torch-sdpa": MappingProxyType(
+                {"nn.functional": (StageIntent.PREFILL, StageIntent.DECODE)}
+            ),
+        }
+    )
+)
+
+
+def kernel_submodules(backend_key: str) -> Mapping[str, tuple[StageIntent, ...]]:
+    """Return the declared submodule tree of ``backend_key`` with the stages each module serves.
+
+    Args:
+        backend_key: A key of :data:`KERNEL_BACKENDS`.
+
+    Returns:
+        A mapping ``submodule path -> stages it serves``. An empty tuple marks a module that exists
+        but is not a stage API.
+
+    Raises:
+        KeyError: When ``backend_key`` is unknown or declares no submodule tree.
+    """
+    _spec(backend_key)
+    try:
+        return KERNEL_SUBMODULES[backend_key]
+    except KeyError as exc:
+        raise KeyError(
+            f"kernel backend {backend_key!r} declares no submodule tree; declared: "
+            f"{sorted(KERNEL_SUBMODULES)}"
+        ) from exc
+
+
+def stage_symbols_for(backend_key: str, intent: StageIntent) -> tuple[str, ...]:
+    """Return the declared dotted symbols a backend offers for one stage.
+
+    Args:
+        backend_key: A key of :data:`KERNEL_BACKENDS`.
+        intent: The stage to look up.
+
+    Returns:
+        Dotted symbols relative to the package's top-level module, e.g.
+        ``("bert_padding.unpad_input",)``. Empty when the backend does not serve that stage.
+    """
+    return _spec(backend_key).stage_symbols.get(intent, ())
 
 
 class KernelBackendAvailability(BaseModel):
@@ -663,9 +761,147 @@ def stage_intents_of_symbol(backend_key: str, symbol: str) -> frozenset[StageInt
     return KernelBackendStageMapping(_spec(backend_key)).stage_intents_of_symbol(symbol)
 
 
+def load_kernel_submodule(
+    backend_key: str,
+    submodule: str,
+    *,
+    target: str | None = None,
+    finder: Callable[[str], object | None] = importlib.util.find_spec,
+    importer: Callable[[str], ModuleType] = importlib.import_module,
+    platform_tag: str | None = None,
+) -> ModuleType:
+    """Import one real submodule of a kernel package, gated exactly like the package itself.
+
+    This is the import the repository actually performs: ``flash_attn.bert_padding``,
+    ``flash_attn.cute.interface``, ``torch.nn.functional``. It is gated in the same order as
+    :func:`load_kernel_backend` — hardware, platform, installed, then the real import — so a CUDA
+    submodule is never imported on a phone or a Mac.
+
+    Args:
+        backend_key: A key of :data:`KERNEL_BACKENDS`.
+        submodule: Submodule path relative to the package, e.g. ``"bert_padding"``. ``"__init__"``
+            means the package root.
+        target: Optional target preset key; ISA and compute capability are enforced first.
+        finder: Module finder (injectable for tests).
+        importer: Module importer (injectable for tests).
+        platform_tag: Override the host platform tag (tests).
+
+    Returns:
+        The imported submodule.
+
+    Raises:
+        KeyError: When the backend, target, or declared submodule is unknown.
+        KernelBackendUnavailable: With a named ``reason`` when the submodule cannot be loaded.
+    """
+    spec = _spec(backend_key)
+    declared = kernel_submodules(backend_key)
+    if submodule not in declared:
+        raise KeyError(
+            f"{backend_key!r} does not declare submodule {submodule!r}; declared: "
+            f"{sorted(declared)}"
+        )
+
+    if target is not None:
+        verdict = hardware_supports_backend(backend_key, target)
+        if not verdict.compatible:
+            raise KernelBackendUnavailable("hardware_unsupported", spec.key, verdict.reason)
+
+    if not platform_supports_backend(backend_key, platform_tag=platform_tag):
+        raise KernelBackendUnavailable(
+            "platform_unsupported",
+            spec.key,
+            f"{spec.pip_package} publishes wheels for {', '.join(spec.wheel_platforms)}; "
+            f"host is {platform_tag or host_platform_tag()}",
+        )
+
+    probe = probe_kernel_backend(backend_key, finder=finder, platform_tag=platform_tag)
+    if not probe.available:
+        raise KernelBackendUnavailable("not_installed", spec.key, probe.reason)
+
+    dotted = spec.import_name if submodule == "__init__" else f"{spec.import_name}.{submodule}"
+    try:
+        return importer(dotted)
+    except ImportError as exc:
+        raise KernelBackendUnavailable("import_failed", spec.key, str(exc)) from exc
+
+
+def resolve_stage_callable(
+    backend_key: str,
+    intent: StageIntent,
+    *,
+    target: str | None = None,
+    symbol_index: int = 0,
+    finder: Callable[[str], object | None] = importlib.util.find_spec,
+    importer: Callable[[str], ModuleType] = importlib.import_module,
+    platform_tag: str | None = None,
+) -> Callable[..., object]:
+    """Import the real submodule and return the bound callable that implements ``intent``.
+
+    Walks a declared dotted symbol such as ``bert_padding.unpad_input`` by importing
+    ``flash_attn.bert_padding`` and resolving the leaf with :func:`getattr`, so the returned object is
+    the library's own function — not a wrapper or a stub.
+
+    Args:
+        backend_key: A key of :data:`KERNEL_BACKENDS`.
+        intent: The stage whose implementation is requested.
+        target: Optional target preset key; hardware gating applies first.
+        symbol_index: Which declared symbol to resolve when a backend offers several (for example
+            ``flash_attn_func`` vs the arch-specific ``flash_fwd_sm100``).
+        finder: Module finder (injectable for tests).
+        importer: Module importer (injectable for tests).
+        platform_tag: Override the host platform tag (tests).
+
+    Returns:
+        The library's own callable for that stage.
+
+    Raises:
+        KeyError: When the backend is unknown, or has no declared symbol for ``intent``.
+        IndexError: When ``symbol_index`` is out of range for the declared symbols.
+        KernelBackendUnavailable: When the backend cannot be loaded here.
+        AttributeError: When the declared symbol is absent from the imported module (a vendor
+            rename), naming the module that was imported.
+    """
+    spec = _spec(backend_key)
+    symbols = stage_symbols_for(backend_key, intent)
+    if not symbols:
+        raise KeyError(
+            f"{backend_key!r} declares no symbol for stage {intent.value!r}; declared stages: "
+            f"{sorted(s.value for s in spec.stage_symbols)}"
+        )
+    symbol = symbols[symbol_index]
+    # A bare symbol is exported from the package root (FlashInfer re-exports its wrappers there);
+    # a dotted symbol names its own submodule.
+    submodule, _, attribute = symbol.rpartition(".")
+    if not submodule:
+        submodule, attribute = "__init__", symbol
+
+    module = load_kernel_submodule(
+        backend_key,
+        submodule,
+        target=target,
+        finder=finder,
+        importer=importer,
+        platform_tag=platform_tag,
+    )
+    try:
+        resolved = getattr(module, attribute)
+    except AttributeError as exc:
+        raise AttributeError(
+            f"{backend_key!r}: {submodule!r} has no attribute {attribute!r} after import; the "
+            "vendor may have renamed it"
+        ) from exc
+    if not callable(resolved):
+        raise TypeError(
+            f"{backend_key!r}: declared stage symbol {symbol!r} resolved to a non-callable "
+            f"{type(resolved).__name__}"
+        )
+    return resolved
+
+
 __all__ = [
     "BACKEND_PREFERENCE",
     "KERNEL_BACKENDS",
+    "KERNEL_SUBMODULES",
     "KernelBackendAvailability",
     "KernelBackendSpec",
     "KernelBackendStageMapping",
@@ -675,7 +911,11 @@ __all__ = [
     "WheelPlatform",
     "hardware_supports_backend",
     "host_platform_tag",
+    "kernel_submodules",
     "load_kernel_backend",
+    "load_kernel_submodule",
+    "resolve_stage_callable",
+    "stage_symbols_for",
     "platform_supports_backend",
     "probe_kernel_backend",
     "rank_backends_for_target",

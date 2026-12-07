@@ -136,3 +136,39 @@ The efficiency a plugin reports must be tagged: a `vendor_claim` datapoint from 
   NVIDIA-only runtime; registered as a serving/lowering adapter, not a Python kernel package.
 - **IPEX-LLM** (archived 2026-01-28) and **JetStream** (archived 2026-02-01) — replaced paths are
   Intel via OpenVINO / llama.cpp-SYCL / ZML-oneAPI and `tpu-inference` respectively.
+
+## 7. Submodule tree we import (verified against each repository)
+
+`KERNEL_SUBMODULES` in `standards/kernel_backends.py` declares, per package, which modules exist and
+which standard stage each one actually implements. `resolve_stage_callable()` then imports the real
+submodule and returns the library's own callable — no wrappers, no stubs.
+
+`flash_attn` (Dao-AILab/flash-attention `main`, 2026-12-07):
+
+| Submodule | Stage(s) | Why |
+|---|---|---|
+| `cute` | PREFILL, DECODE | CuTe-DSL kernels: `flash_fwd_sm100/sm120/sm90`, dedicated `flash_fwd_decode_sm100`, `paged_kv` |
+| `flash_attn_interface` | PREFILL, DECODE | FA-2/FA-3 dispatch: `flash_attn_varlen_func`, `flash_attn_with_kvcache` |
+| `flash_attn_triton` | PREFILL, DECODE | Triton attention fallback |
+| `modules.mha` | PREFILL, DECODE | `MHA.forward` dispatches to the kernel per mode |
+| `bert_padding` | **PREPROCESS, POSTPROCESS** | `unpad_input` packs ragged batches before the kernel; `pad_input` restores layout after |
+| `modules.block`, `modules.embedding`, `modules.mlp` | — | model components, not stage APIs |
+| `ops`, `ops.triton` | — | fused element-wise kernels (dense, layer_norm, rms_norm, activations) |
+| `losses` | — | training-only |
+| `models`, `layers`, `utils`, `flash_blocksparse_attention` | — | builders / helpers / block-sparse variant |
+
+Because `bert_padding` is a real pre/postprocess API, `flash-attn` covers **4 of the 5** published
+stages (`ETL` genuinely has no kernel equivalent — it is the `DataNode`/`dlt` plane).
+
+Live check on this machine (`uv run --with torch --with einops`):
+
+```
+torch-sdpa PREFILL -> torch._C._nn.scaled_dot_product_attention      # real import, real callable
+imported submodule -> torch.nn.functional
+flash-attn/nvidia/ada-l4          -> not_installed: (requires a CUDA toolkit; published platforms …)
+flash-attn/nvidia/blackwell-b200  -> not_installed
+flash-attn-4/ada-l4               -> hardware_unsupported: requires sm_100+; target is sm_89
+```
+
+So the import path is real for packages this host can build, and refuses by name for those it cannot —
+never silently substituting a stub.
