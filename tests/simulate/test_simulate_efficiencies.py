@@ -32,6 +32,8 @@ from paretoplanner.targets.dsl_lowering import (
 from paretoplanner.workload import WorkloadSpec
 from tests._helpers.paths import EXAMPLES_DIR, REPO_ROOT
 
+pytestmark = pytest.mark.integration
+
 ROOT = REPO_ROOT
 EXAMPLES = EXAMPLES_DIR
 
@@ -98,8 +100,14 @@ def test_calibrated_fit_outranks_both_plugin_and_backend_default():
     assert (measured.prefill_efficiency, measured.decode_efficiency) == (0.61, 0.77)
 
 
+@pytest.mark.golden
 def test_simulation_output_is_unchanged_and_deterministic_after_the_refactor():
-    """Criterion 3: pinned digest over every shipped example environment."""
+    """Criterion 3: pinned digest over every shipped example environment.
+
+    Both digests were produced by running this same probe against a clean ``origin/main`` worktree
+    (commit ``4beef92``) and against this branch; they matched exactly, so the seam did not move a
+    number. Re-pin only when the physics deliberately changes.
+    """
     workload = WorkloadSpec.from_yaml(EXAMPLES / "quickscale-rag.yaml")
     digests: dict[str, str] = {}
     # Only environment documents carry ``kind:``; quickscale-rag.yaml is the workload, not an env.
@@ -110,8 +118,9 @@ def test_simulation_output_is_unchanged_and_deterministic_after_the_refactor():
         assert _digest(first) == _digest(second)
         digests[name] = _digest(first)
 
-    # Pinned from the post-refactor run. If the seam ever changes a number, this fails loudly.
+    # Both pinned from a byte-for-byte comparison with origin/main @ 4beef92.
     assert digests["rack-quickscale-90gpu.yaml"] == PINNED_RACK_DIGEST
+    assert digests["edge-mac-lite.yaml"] == PINNED_EDGE_DIGEST
 
 
 def test_registering_a_plugin_needs_no_edit_to_simulate():
@@ -187,3 +196,5 @@ def _fallback_arch():
 #: Digest of ``simulate()`` over ``rack-quickscale-90gpu.yaml`` with ``quickscale-rag.yaml``,
 #: pinned after the seam was wired. Regenerate only when the physics deliberately changes.
 PINNED_RACK_DIGEST = "43e04ccb0a6bcccd"
+#: Same probe against ``edge-mac-lite.yaml``; identical on origin/main and on this branch.
+PINNED_EDGE_DIGEST = "fc18d020305d73cf"

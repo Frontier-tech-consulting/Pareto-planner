@@ -22,6 +22,8 @@ from paretoplanner.edge import (
 from paretoplanner.evidence import EvidenceStatus, EvidenceStore
 from paretoplanner.evidence.stack import DeviceKind, NumericsSpec
 
+pytestmark = pytest.mark.unit
+
 
 class _FakeRunner:
     """In-memory CommandRunner for deterministic offline DDP tests (SOLID DIP)."""

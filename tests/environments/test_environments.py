@@ -22,6 +22,8 @@ from paretoplanner.environments import (
 from paretoplanner.evidence.stack import DeviceKind
 from tests._helpers.paths import REPO_ROOT
 
+pytestmark = pytest.mark.unit
+
 ROOT = REPO_ROOT
 
 

@@ -41,6 +41,8 @@ from paretoplanner.simulate import MODEL_ARCH_PRESETS, evaluate_roofline, get_qu
 from paretoplanner.targets import QuantId, get, get_backend
 from tests._helpers.paths import REPO_ROOT
 
+pytestmark = pytest.mark.live
+
 ROOT = REPO_ROOT
 PY = sys.executable
 PROBE_TESTS = os.environ.get("PARETO_PROBE_TESTS") == "1"

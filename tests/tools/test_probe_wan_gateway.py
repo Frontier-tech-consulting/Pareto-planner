@@ -10,6 +10,8 @@ import pytest
 from paretoplanner.environments import WanLink
 from tests._helpers.paths import REPO_ROOT
 
+pytestmark = pytest.mark.unit
+
 ROOT = REPO_ROOT
 _spec = importlib.util.spec_from_file_location(
     "probe_wan_gateway", ROOT / "tools" / "probe_wan_gateway.py"

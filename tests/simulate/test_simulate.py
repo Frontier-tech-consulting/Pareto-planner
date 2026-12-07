@@ -29,6 +29,8 @@ from paretoplanner.targets import QuantId, get, get_backend
 from paretoplanner.workload import ModelArchSpec, WorkloadSpec
 from tests._helpers.paths import EXAMPLES_DIR
 
+pytestmark = pytest.mark.integration
+
 
 def test_nvfp4_microscaling_physics_and_uncited_unscored_bucket():
     fp8 = get_quant_format(QuantId.FP8_E4M3)

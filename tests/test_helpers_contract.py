@@ -31,6 +31,8 @@ from tests._helpers.determinism import canonical_digest
 from tests._helpers.live import LiveGate, LiveGateError
 from tests._helpers.paths import EXAMPLES_DIR, SPECS_DIR, TESTS_DIR, TOOLS_DIR
 
+pytestmark = pytest.mark.unit
+
 # --- paths -----------------------------------------------------------------------------------
 
 

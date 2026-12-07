@@ -11,6 +11,8 @@ import pytest
 from paretoplanner.evidence import EvidenceStatus, EvidenceStore
 from tests._helpers.paths import REPO_ROOT
 
+pytestmark = pytest.mark.unit
+
 ROOT = REPO_ROOT
 _spec = importlib.util.spec_from_file_location(
     "probe_vllm_endpoint", ROOT / "tools" / "probe_vllm_endpoint.py"

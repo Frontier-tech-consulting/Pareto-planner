@@ -19,6 +19,8 @@ from paretoplanner.deploy.catalogue import (
 from paretoplanner.deploy.runtimes import resolve_serving_runtime
 from paretoplanner.environments import EnvironmentMode
 
+pytestmark = pytest.mark.unit
+
 
 def test_gpu_catalogue_derives_host_resources_from_machine_specs():
     l4 = lookup_gpu_catalogue("nvidia/ada-l4")

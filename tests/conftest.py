@@ -179,11 +179,20 @@ def frozen_time(monkeypatch: pytest.MonkeyPatch) -> Iterator[float]:
 
 
 @pytest.fixture(autouse=True)
-def _isolated_random(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Give every test a freshly seeded global RNG so ordering cannot leak between tests."""
+def _isolated_random() -> Iterator[None]:
+    """Give every test a freshly seeded global RNG so ordering cannot leak between tests.
+
+    ``random.random`` is a bound method of ``random._inst``, so patching the ``_inst`` attribute does
+    nothing. The state is saved, seeded and restored instead.
+    """
     import random
 
-    monkeypatch.setattr(random, "_inst", random.Random(0))
+    state = random.getstate()
+    random.seed(0)
+    try:
+        yield
+    finally:
+        random.setstate(state)
 
 
 # ---------------------------------------------------------------------------------------------

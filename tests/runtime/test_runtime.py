@@ -18,6 +18,8 @@ from paretoplanner.runtime import (
     tier_break_even,
 )
 
+pytestmark = pytest.mark.unit
+
 # The ticket's canonical shape: 32 layers, 8 KV heads, head_dim 128, fp16, block 16.
 SPEC = KVBlockSpec(num_layers=32, num_kv_heads=8, head_dim=128, kv_bits=16, block_size=16)
 

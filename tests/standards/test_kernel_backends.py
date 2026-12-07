@@ -36,6 +36,8 @@ from paretoplanner.standards import (
     vendor_mapping,
 )
 
+pytestmark = pytest.mark.contract
+
 
 def test_declared_backends_have_unique_keys_and_importable_specs():
     assert set(KERNEL_BACKENDS) == {

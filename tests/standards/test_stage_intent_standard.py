@@ -30,6 +30,8 @@ from paretoplanner.standards import (
 )
 from tests._helpers.paths import REPO_ROOT
 
+pytestmark = pytest.mark.contract
+
 ROOT = REPO_ROOT
 GOLDEN_ARTIFACT = ROOT / "specs" / "13-runtime-middle-layer" / "stage-intent.v1.json"
 

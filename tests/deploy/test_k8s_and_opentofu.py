@@ -24,6 +24,8 @@ from paretoplanner.deploy.qovery import QoveryServiceSpec, render_qovery_spec
 from paretoplanner.environments import HybridEnvironment
 from tests._helpers.paths import REPO_ROOT
 
+pytestmark = pytest.mark.contract
+
 ROOT = REPO_ROOT
 
 

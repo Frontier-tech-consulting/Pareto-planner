@@ -20,6 +20,8 @@ from paretoplanner.runtime import (
     nixl_transport,
 )
 
+pytestmark = pytest.mark.unit
+
 SPEC = KVBlockSpec(num_layers=32, num_kv_heads=8, head_dim=128, kv_bits=16, block_size=16)
 
 

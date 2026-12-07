@@ -31,6 +31,8 @@ from paretoplanner.targets.dsl_lowering import (
     resolve_lowering,
 )
 
+pytestmark = pytest.mark.contract
+
 L4 = get("nvidia/ada-l4")
 H100 = get("nvidia/hopper-h100-sxm")
 B200 = get("nvidia/blackwell-b200")

@@ -32,6 +32,8 @@ from paretoplanner.environments import (
 from paretoplanner.runtime import KVBlockSpec, handoff_break_even
 from tests._helpers.paths import REPO_ROOT
 
+pytestmark = pytest.mark.contract
+
 ROOT = REPO_ROOT
 
 
