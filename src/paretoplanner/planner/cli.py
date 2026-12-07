@@ -26,7 +26,9 @@ def _plan(args: argparse.Namespace) -> int:
     store = EvidenceStore(args.evidence)
     records = store.filter(layer=args.layer) if args.layer else store.load_all()
     if not records:
-        print(f"no records in {args.evidence}; import some first (see import-ohlala)", file=sys.stderr)
+        print(
+            f"no records in {args.evidence}; import some first (see import-ohlala)", file=sys.stderr
+        )
         return 2
 
     constraints = PlannerConstraints(
@@ -122,7 +124,9 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--ttft-max", type=float, default=None, help="SLO: max TTFT p95 (ms)")
     plan.add_argument("--quality-min", type=float, default=None, help="SLO: min quality score")
     plan.add_argument("--budget", type=float, default=None, help="SLO: max $/1M tokens")
-    plan.add_argument("--amdahl-json", default=None, help="component-time breakdown JSON for the ceiling")
+    plan.add_argument(
+        "--amdahl-json", default=None, help="component-time breakdown JSON for the ceiling"
+    )
     plan.add_argument("--amdahl-component", default=None)
     plan.add_argument("--amdahl-speedup", type=float, default=None)
     plan.add_argument(

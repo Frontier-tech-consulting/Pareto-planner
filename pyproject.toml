@@ -67,6 +67,24 @@ kv-offload = [
     "lmcache>=0.5,<0.6",
     "nixl>=1.5,<2",
 ]
+# GPU attention-kernel backends (Spec 13 §8 / Spec 08 seam). Optional and CUDA-only: they are
+# gated at load time by ISA + compute capability (paretoplanner.standards.kernel_backends), so a
+# Blackwell-only kernel is never imported for an L4, a ROCm box, or a phone.
+#   flashinfer-python / flash-attn — paged prefill+decode kernels shared by vLLM, SGLang, MLC
+#   flash-attn-4                   — Blackwell-first CuTe-DSL kernels (arXiv:2603.05451)
+#   triton                         — Python-embedded GPU compiler (CUDA + ROCm)
+kernel-cuda = [
+    "einops>=0.8",
+    "flashinfer-python>=0.7,<0.8",
+    "flash-attn>=2.8,<3",
+]
+kernel-cuda-fa4 = [
+    "einops>=0.8",
+    "flash-attn-4>=4.0.0b42",
+]
+kernel-triton = [
+    "triton>=3.9,<4",
+]
 # Orchestrator & IaC deployment adapters (Spec 13 / Spec 08 seam). Optional:
 #   qovery     — official Qovery Python client SDK (Qovery/qovery-client-python)
 #   kubernetes — official Kubernetes Python client (typed V1Toleration / V1ObjectMeta / YAML)
@@ -93,4 +111,16 @@ ignore = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+# Put the repo root on sys.path so `from tests._helpers import ...` resolves in every module.
+pythonpath = ["."]
+# ``--strict-markers`` makes a typo in a tier marker a hard error instead of a silently ignored
+# annotation, which is what let the inline ``skipif`` gates drift across 8 modules.
+addopts = "-q --strict-markers"
+markers = [
+    "unit: pure functions and Pydantic models, no I/O",
+    "contract: Protocol/ABC conformance with injected fakes",
+    "integration: in-process composition (loader -> oracle -> evidence)",
+    "golden: pinned digests guarding byte-identical output",
+    "live: real infrastructure, opened only through a gate in tests/_helpers/live.py",
+    "requires(*names): skip when an optional dependency from pyproject extras is absent",
+]

@@ -1,0 +1,58 @@
+{
+  "id": "paretoplanner.stage-intent",
+  "version": "1.0.0",
+  "stability": "additive-only",
+  "members": [
+    {
+      "intent": "prefill",
+      "bound": "compute",
+      "primary_efficiency": "eff_flops",
+      "secondary_efficiency": "eff_bw",
+      "description": "Prompt ingestion; attention work grows with the square of sequence length, so it is arithmetic-bound at long context.",
+      "required_metrics": [
+        "prefill_tok_s_per_gpu",
+        "ttft_p50_ms"
+      ],
+      "deprecated": false
+    },
+    {
+      "intent": "decode",
+      "bound": "memory_bandwidth",
+      "primary_efficiency": "eff_bw",
+      "secondary_efficiency": "eff_flops",
+      "description": "Autoregressive generation, one token per step; each step re-reads all weights plus the active KV cache, so it is device-memory-bandwidth-bound.",
+      "required_metrics": [
+        "tok_s_per_gpu",
+        "itl_p50_ms"
+      ],
+      "deprecated": false
+    },
+    {
+      "intent": "preprocess",
+      "bound": "host_throughput",
+      "primary_efficiency": "eff_bw",
+      "secondary_efficiency": "eff_flops",
+      "description": "Front-end work before the model runs (tokenisation, image/audio normalisation); bounded by host CPU and data movement.",
+      "required_metrics": [],
+      "deprecated": false
+    },
+    {
+      "intent": "postprocess",
+      "bound": "host_throughput",
+      "primary_efficiency": "eff_bw",
+      "secondary_efficiency": "eff_flops",
+      "description": "Back-end work after generation (detokenisation, grammar validation, safety filters); bounded by host CPU and data movement.",
+      "required_metrics": [],
+      "deprecated": false
+    },
+    {
+      "intent": "etl",
+      "bound": "host_throughput",
+      "primary_efficiency": "eff_bw",
+      "secondary_efficiency": "eff_flops",
+      "description": "Data-plane ingestion and transformation (the DataNode dlt pipeline); priced as a distinct Amdahl stage rather than as serving work.",
+      "required_metrics": [],
+      "deprecated": false
+    }
+  ]
+}

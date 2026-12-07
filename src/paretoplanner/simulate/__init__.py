@@ -8,6 +8,11 @@ from paretoplanner.simulate.calibrate import (
     CalibrationReport,
     calibrate_efficiencies,
 )
+from paretoplanner.simulate.efficiencies import (
+    EfficiencyBasis,
+    StageEfficiencies,
+    stage_efficiencies,
+)
 from paretoplanner.simulate.engine import MODEL_ARCH_PRESETS, resolve_model_arch, simulate
 from paretoplanner.simulate.partition import (
     InfeasiblePartitionError,
@@ -26,6 +31,7 @@ from paretoplanner.simulate.roofline import (
 
 __all__ = [
     "CALIBRATED_UNCERTAINTY_PCT",
+    "EfficiencyBasis",
     "DEFAULT_UNCERTAINTY_PCT",
     "ITL_P95_MULTIPLIER",
     "MODEL_ARCH_PRESETS",
@@ -37,6 +43,7 @@ __all__ = [
     "PartitionPlan",
     "QuantFormat",
     "RooflineResult",
+    "StageEfficiencies",
     "StagePlacement",
     "calibrate_efficiencies",
     "evaluate_roofline",
@@ -44,4 +51,5 @@ __all__ = [
     "partition_prefill_decode",
     "resolve_model_arch",
     "simulate",
+    "stage_efficiencies",
 ]

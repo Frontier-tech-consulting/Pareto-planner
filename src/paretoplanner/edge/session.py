@@ -189,9 +189,7 @@ def _resolve_backend(backend: Any) -> Any:
         classes = litert_backend_classes()
         ctor = classes.get(backend.upper())
         if ctor is None:
-            raise ValueError(
-                f"unknown LiteRT backend {backend!r}; available: {sorted(classes)}"
-            )
+            raise ValueError(f"unknown LiteRT backend {backend!r}; available: {sorted(classes)}")
         return ctor()
     if isinstance(backend, type):
         return backend()
@@ -229,8 +227,7 @@ def _extract_response_text(message: Any) -> str:
         content = message.get("content", "")
         if isinstance(content, list):
             return "".join(
-                part.get("text", "") if isinstance(part, dict) else str(part)
-                for part in content
+                part.get("text", "") if isinstance(part, dict) else str(part) for part in content
             )
         return str(content)
     content = getattr(message, "content", None)
@@ -426,9 +423,7 @@ def run_litert_session(
          and optionally append it to ``store``.
     """
     if engine_factory is None and not LITERT_LM_AVAILABLE:
-        raise RuntimeError(
-            "litert_lm is not installed; install the [edge] extra to run sessions"
-        )
+        raise RuntimeError("litert_lm is not installed; install the [edge] extra to run sessions")
 
     resolved_backend = _resolve_backend(config.backend)
     canonical = (
@@ -500,8 +495,8 @@ def run_litert_session(
                     )
                     first_token_s = turn_ttft
                     all_decode_steps.extend(turn_steps)
-                    output_tokens = (output_tokens or 0) + len(turn_steps) + (
-                        1 if turn_ttft is not None else 0
+                    output_tokens = (
+                        (output_tokens or 0) + len(turn_steps) + (1 if turn_ttft is not None else 0)
                     )
                 else:
                     timing_source = "benchmark_info"

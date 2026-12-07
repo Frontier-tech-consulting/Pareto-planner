@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from paretoplanner.environments import RackEnvironment
+from paretoplanner.simulate.efficiencies import stage_efficiencies
 from paretoplanner.simulate.roofline import RooflineResult, evaluate_roofline
 from paretoplanner.targets import QuantId, get, get_backend, resolve
 from paretoplanner.workload import ModelArchSpec
@@ -61,6 +62,9 @@ def partition_prefill_decode(
         verdict = resolve(target, backend, quant)
         if not verdict.compatible:
             continue
+        # Same seam as the engine: the registry prices prefill and decode, and its backend basis
+        # reproduces the pre-registry defaults exactly.
+        eff = stage_efficiencies(target, backend, quant=quant)
         res = evaluate_roofline(
             target=target,
             backend=backend,
@@ -70,6 +74,8 @@ def partition_prefill_decode(
             output_tokens=output_tokens,
             batch=batch,
             tp_degree=node.tp_degree,
+            prefill_efficiency=eff.prefill_efficiency,
+            decode_efficiency=eff.decode_efficiency,
         )
         if not res.feasible or res.prefill_ms is None or res.decode_tok_s_per_device is None:
             continue

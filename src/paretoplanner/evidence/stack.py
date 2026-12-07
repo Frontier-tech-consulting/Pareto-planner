@@ -270,9 +270,7 @@ class RuntimeStack(BaseModel):
             )
 
         if self.runtime is EdgeRuntime.QAI_HUB and self.device_kind is None:
-            raise ValueError(
-                "runtime=qai-hub requires device_kind (a proxy is not the device)"
-            )
+            raise ValueError("runtime=qai-hub requires device_kind (a proxy is not the device)")
 
         if self.compute_unit is not None and QNN_COMPUTE_UNITS:
             allowed = {u for u in QNN_COMPUTE_UNITS if u != "unspecified"}
@@ -286,15 +284,17 @@ class RuntimeStack(BaseModel):
             # Proxy metrics are always collected on the NPU per Qualcomm's docs;
             # leaving it unset would let a caller imply a CPU/GPU measurement
             # that cannot exist.
-            raise ValueError(
-                "proxy devices are always profiled on the NPU; set compute_unit='npu'"
-            )
+            raise ValueError("proxy devices are always profiled on the NPU; set compute_unit='npu'")
 
-        if self.device_kind in (
-            DeviceKind.PROXY,
-            DeviceKind.SIMILAR,
-            DeviceKind.FAMILY,
-        ) and self.is_exact_target:
+        if (
+            self.device_kind
+            in (
+                DeviceKind.PROXY,
+                DeviceKind.SIMILAR,
+                DeviceKind.FAMILY,
+            )
+            and self.is_exact_target
+        ):
             raise ValueError(
                 f"device_kind={self.device_kind.value} is not an exact SKU "
                 "match; is_exact_target must be False"

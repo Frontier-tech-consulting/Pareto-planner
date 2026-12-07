@@ -245,9 +245,7 @@ def get_backend(key: str) -> RuntimeBackend:
     try:
         return BACKENDS[key]
     except KeyError as exc:
-        raise KeyError(
-            f"unknown backend {key!r}; registered backends: {sorted(BACKENDS)}"
-        ) from exc
+        raise KeyError(f"unknown backend {key!r}; registered backends: {sorted(BACKENDS)}") from exc
 
 
 def backends_for_isa(isa: ISA) -> tuple[RuntimeBackend, ...]:

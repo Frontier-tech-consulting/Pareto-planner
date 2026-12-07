@@ -329,9 +329,7 @@ _ALL_GPU_ADAPTERS: tuple[GpuAdapterSpec, ...] = (
     ),
 )
 
-GPU_ADAPTERS: Mapping[str, GpuAdapterSpec] = MappingProxyType(
-    {a.key: a for a in _ALL_GPU_ADAPTERS}
-)
+GPU_ADAPTERS: Mapping[str, GpuAdapterSpec] = MappingProxyType({a.key: a for a in _ALL_GPU_ADAPTERS})
 ALL_GPU_ADAPTERS: tuple[GpuAdapterSpec, ...] = _ALL_GPU_ADAPTERS
 
 
@@ -339,9 +337,7 @@ def get_gpu_adapter(key: str) -> GpuAdapterSpec:
     try:
         return GPU_ADAPTERS[key]
     except KeyError as exc:
-        raise KeyError(
-            f"unknown GPU adapter {key!r}; registered: {sorted(GPU_ADAPTERS)}"
-        ) from exc
+        raise KeyError(f"unknown GPU adapter {key!r}; registered: {sorted(GPU_ADAPTERS)}") from exc
 
 
 def check_adapter_compatibility(
