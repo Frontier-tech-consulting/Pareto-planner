@@ -46,9 +46,12 @@ jobs:
         include:
           # Full edge stack on the two current runtimes: the SDKs are the source
           # of truth when installed.
+          # The full stack: edge SDKs *and* the data-plane frameworks, so the dlt / Dagster /
+          # BigQuery adapters and the ETL seam are exercised against the real libraries rather than
+          # skipping as "not installed".
           - python: "3.12"
-            extras: "--extra dev --extra edge"
-            label: " + edge"
+            extras: "--extra dev --extra edge --extra data"
+            label: " + edge + data"
           - python: "3.13"
             extras: "--extra dev --extra edge"
             label: " + edge"

@@ -70,17 +70,24 @@ def test_bigquery_is_unavailable_without_application_default_credentials(
     assert probe.capabilities  # the API surface is still reported: it *is* installed
 
 
-def test_bigquery_client_construction_is_deferred_to_the_run(monkeypatch: pytest.MonkeyPatch):
-    """Even with credentials present, probing must not build a client (that would be a network call)."""
+def test_bigquery_probe_does_not_even_import_the_client_library(monkeypatch: pytest.MonkeyPatch):
+    """Stronger than patching ``Client``: probing must not import the library at all.
+
+    Importing it is the first step towards resolving credentials (and therefore towards the metadata
+    server), so the absence of the import is the property worth asserting — and it holds whether or not
+    the library is installed, which is what lets this test run on the bare CI job.
+    """
+    import sys
+
     from paretoplanner.dataplane import adapters as adapters_module
 
     monkeypatch.setattr(adapters_module, "_distribution_version", lambda name: "3.47.1")
-    monkeypatch.setattr(adapters_module.BigQueryAdapter, "credentials_configured", staticmethod(lambda: True))
     monkeypatch.setattr(
-        "google.cloud.bigquery.Client",
-        lambda *a, **k: (_ for _ in ()).throw(AssertionError("probe constructed a client")),
+        adapters_module.BigQueryAdapter, "credentials_configured", staticmethod(lambda: True)
     )
+    monkeypatch.delitem(sys.modules, "google.cloud.bigquery", raising=False)
     assert BigQueryAdapter().probe().available is True
+    assert "google.cloud.bigquery" not in sys.modules
 
 
 @pytest.mark.live

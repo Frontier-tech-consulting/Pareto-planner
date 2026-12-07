@@ -133,17 +133,20 @@ def test_resolve_adapter_rejects_an_unsupported_declaration(monkeypatch: pytest.
     assert err.value.reason == "unsupported_declaration"
 
 
-def test_bigquery_probe_never_constructs_a_client(monkeypatch: pytest.MonkeyPatch):
-    """A probe that silently authenticated would be a network call disguised as a health check."""
+def test_bigquery_probe_never_imports_the_client(monkeypatch: pytest.MonkeyPatch):
+    """A probe that silently authenticated would be a network call disguised as a health check.
+
+    Asserting "the library was not imported" works with *and* without the library installed, so this
+    protects the bare CI job too (patching ``Client`` required importing it).
+    """
+    import sys
+
     monkeypatch.setattr(adapters_module, "_distribution_version", lambda name: "3.47.1")
-
-    def _explode(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("probe must not construct a BigQuery client")
-
-    monkeypatch.setattr("google.cloud.bigquery.Client", _explode)
+    monkeypatch.delitem(sys.modules, "google.cloud.bigquery", raising=False)
     probe = BigQueryAdapter().probe()
     assert probe.version == "3.47.1"
     assert "query_and_wait" in probe.capabilities
+    assert "google.cloud.bigquery" not in sys.modules
 
 
 def test_bigquery_probe_reports_credentials_by_filesystem_only(monkeypatch: pytest.MonkeyPatch):
