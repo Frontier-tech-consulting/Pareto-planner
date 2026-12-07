@@ -1,16 +1,19 @@
-"""Qovery execution & IaC adapters for :class:`QoveryDeploymentSpec` (Spec 13 / Spec 08 seam).
+"""Qovery execution & IaC adapters built on official SDKs and :class:`BaseOrchestratorAdapter`.
 
 Turns the pure :class:`QoveryDeploymentSpec` into:
 
 1. **Qovery REST API payloads** (:func:`to_qovery_api_payloads`) matching ``api.qovery.com``
-   (project -> environment -> container services -> cron job -> env var aliases -> deploy).
-2. **Terraform HCL** (:func:`render_qovery_terraform`) for the ``qovery/qovery ~> 1.0`` provider
-   (zero ``qovery.yaml``; Qovery never reads repo manifests).
-3. **KEDA ScaledObject YAML** (:func:`render_keda_scaled_objects`) scaling on EPP / vLLM demand
-   signals rather than GPU utilization.
-4. **CLI execution wrapper** (:class:`QoveryCliAdapter`) that calls ``qovery api`` using the CLI's
-   locally stored credentials (never handling raw tokens) and fails closed when no organization or
-   ready cluster exists.
+   using :class:`~paretoplanner.environments.EnvironmentMode`.
+2. **Qovery Helm payloads** (:func:`to_qovery_helm_payload`) serialized through the official
+   Kubernetes Python SDK wrapper (:mod:`paretoplanner.deploy.k8s_wrapper`).
+3. **OpenTofu HCL** (:func:`render_qovery_terraform` / :func:`render_opentofu_qovery_hcl`)
+   delegated to :mod:`paretoplanner.deploy.opentofu`.
+4. **KEDA ScaledObject YAML** (:func:`render_keda_scaled_objects`) delegated to
+   :mod:`paretoplanner.deploy.k8s_wrapper`.
+5. **Orchestrator adapters** inheriting :class:`BaseOrchestratorAdapter`:
+   * :class:`QoverySdkAdapter` — wraps the official ``qovery`` Python SDK
+     (``Qovery/qovery-client-python``) when ``paretoplanner[deploy]`` is installed.
+   * :class:`QoveryCliAdapter` — wraps ``qovery api`` using the CLI's locally stored session.
 """
 
 from __future__ import annotations
@@ -19,20 +22,35 @@ import json
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
+from paretoplanner.deploy.base import BaseOrchestratorAdapter
+from paretoplanner.deploy.k8s_wrapper import (
+    build_keda_scaled_objects_yaml,
+    build_vllm_stack_values_yaml,
+)
+from paretoplanner.deploy.opentofu import render_opentofu_qovery_hcl
 from paretoplanner.deploy.qovery import (
     QoveryDeploymentSpec,
     QoveryJobSpec,
     QoveryRenderError,
     QoveryServiceSpec,
+    render_qovery_spec,
 )
+from paretoplanner.environments import EnvironmentMode, HybridEnvironment
+from paretoplanner.runtime.kv_cache import HandoffBreakEven, KVPlan
 
-EnvironmentMode = Literal["PRODUCTION", "STAGING", "DEVELOPMENT", "PREVIEW"]
+try:
+    import qovery as qovery_sdk
+    from qovery.api import clusters_api as qovery_clusters_api
+    from qovery.api import organization_main_calls_api as qovery_org_api
 
-
-def _slug_tf(name: str) -> str:
-    return "".join(ch if ch.isalnum() else "_" for ch in name).strip("_")
+    QOVERY_SDK_AVAILABLE: bool = True
+except ImportError:  # pragma: no cover - exercised by bare CI job
+    qovery_sdk = None  # type: ignore[assignment]
+    qovery_clusters_api = None  # type: ignore[assignment]
+    qovery_org_api = None  # type: ignore[assignment]
+    QOVERY_SDK_AVAILABLE = False
 
 
 def _probe_payload(service: QoveryServiceSpec) -> dict[str, Any]:
@@ -53,9 +71,7 @@ def _probe_payload(service: QoveryServiceSpec) -> dict[str, Any]:
     return {"readiness_probe": probe, "liveness_probe": probe}
 
 
-def _container_payload(
-    service: QoveryServiceSpec, *, registry_id: str
-) -> dict[str, Any]:
+def _container_payload(service: QoveryServiceSpec, *, registry_id: str) -> dict[str, Any]:
     if service.image_tag == "latest":
         raise QoveryRenderError(
             "unpinned_image_tag",
@@ -123,77 +139,33 @@ def to_qovery_helm_payload(
     model_id: str,
     helm_service_id_prefix: str = "helm-z00000000",
     chart_version: str = "0.1.14",
+    gpu_resource_key: str = "nvidia.com/gpu",
 ) -> dict[str, Any]:
-    """Build a ``POST /environment/{envId}/helm`` payload using ``vllm-stack``.
+    """Build a ``POST /environment/{envId}/helm`` payload using ``vllm-stack`` + Kubernetes SDK.
 
-    On GCP/BYOK ``selfManagedCluster``, Qovery's ``/container`` endpoint rejects ``gpu > 0``
-    because the cluster carries ``instance_type: AUTO_PILOT``. Deploying the GPU engine via
-    ``qovery_helm`` schedules directly onto the cluster's GPU node pool (with toleration
-    ``nvidia.com/gpu=Exists:NoSchedule``) and exposes it through Qovery's Envoy Gateway.
+    Uses :func:`build_vllm_stack_values_yaml` (backed by ``kubernetes.client.V1Toleration`` +
+    ``yaml.safe_dump``) and names the override ``override-values.yaml`` so Qovery Engine merges
+    rather than replaces the chart's default ``values.yaml``.
     """
     if service.gpu_count < 1:
         raise QoveryRenderError("helm_requires_gpu_service", f"{service.name!r} has gpu_count=0")
     if not helm_repository_id.strip():
-        raise QoveryRenderError("missing_helm_repository_id", "helm_repository_id must be non-empty")
+        raise QoveryRenderError(
+            "missing_helm_repository_id", "helm_repository_id must be non-empty"
+        )
 
     model_slug = "model"
-    # Keep <= 14 chars so Kubernetes resource names stay concise.
-    short_name = "".join(ch for ch in service.name.lower() if ch.isalnum() or ch == "-")[:15].strip("-")
+    short_name = "".join(ch for ch in service.name.lower() if ch.isalnum() or ch == "-")[:15].strip(
+        "-"
+    )
     release_prefix = f"{helm_service_id_prefix}-{short_name}".rstrip("-")
     svc_name = f"{release_prefix}-{model_slug}-engine-service"
 
-    cpu_req = max(1, service.cpu_millicores // 1000)
-    mem_gi = f"{max(2, service.memory_mb // 1024)}Gi"
-    values_yaml = "\n".join(
-        [
-            "servingEngineSpec:",
-            "  enableEngine: true",
-            '  runtimeClassName: ""',
-            "  modelSpec:",
-            f'    - name: "{model_slug}"',
-            "      enabled: true",
-            f'      repository: "{service.image_name}"',
-            f'      tag: "{service.image_tag}"',
-            '      runtimeClassName: ""',
-            f'      modelURL: "{model_id}"',
-            f"      replicaCount: {service.min_running_instances}",
-            f"      requestCPU: {cpu_req}",
-            f'      requestMemory: "{mem_gi}"',
-            f"      requestGPU: {service.gpu_count}",
-            '      requestGPUType: "nvidia.com/gpu"',
-            '      shmSize: "2Gi"',
-            '      pvcStorage: "20Gi"',
-            "      enableLoRA: false",
-            "      vllmConfig:",
-            "        enablePrefixCaching: true",
-            "        enableChunkedPrefill: true",
-            "        maxModelLen: 4096",
-            '        dtype: "half"',
-            f"        tensorParallelSize: {service.gpu_count}",
-            "        gpuMemoryUtilization: 0.90",
-            "      keda:",
-            "        enabled: false",
-            "      tolerations:",
-            '        - key: "nvidia.com/gpu"',
-            '          operator: "Exists"',
-            '          effect: "NoSchedule"',
-            "routerSpec:",
-            "  enableRouter: false",
-            "cacheserverSpec:",
-            "  enabled: false",
-            "loraAdapters: []",
-            "loraController:",
-            "  enableLoraController: false",
-            "sharedPvcStorage:",
-            "  enabled: false",
-            "extraObjects: []",
-            "grafanaDashboards:",
-            "  enabled: false",
-            "kube-prometheus-stack:",
-            "  enabled: false",
-            "prometheus-adapter:",
-            "  enabled: false",
-        ]
+    values_yaml = build_vllm_stack_values_yaml(
+        service,
+        model_id=model_id,
+        model_slug=model_slug,
+        gpu_resource_key=gpu_resource_key,
     )
 
     return {
@@ -215,7 +187,7 @@ def to_qovery_helm_payload(
             "file": {
                 "raw": {
                     "values": [
-                        {"name": "override-values.yaml", "content": values_yaml}
+                        {"name": "override-values.yaml", "content": values_yaml},
                     ]
                 }
             }
@@ -253,20 +225,9 @@ def to_qovery_api_payloads(
     organization_id: str,
     cluster_id: str,
     registry_id: str,
-    mode: EnvironmentMode = "PRODUCTION",
+    mode: EnvironmentMode | None = None,
 ) -> QoveryApiPlan:
-    """Translate :class:`QoveryDeploymentSpec` into exact ``api.qovery.com`` JSON payloads.
-
-    Args:
-        spec: Pure deployment spec produced by :func:`render_qovery_spec`.
-        organization_id: Target Qovery organization UUID.
-        cluster_id: Target Qovery cluster UUID (must be DEPLOYED/READY before apply).
-        registry_id: Container registry UUID registered in the Qovery organization.
-        mode: Qovery environment mode (default ``"PRODUCTION"``).
-
-    Returns:
-        A :class:`QoveryApiPlan` with ordered creation payloads and env-var aliases.
-    """
+    """Translate :class:`QoveryDeploymentSpec` into exact ``api.qovery.com`` JSON payloads."""
     if not organization_id.strip():
         raise QoveryRenderError("missing_organization_id", "organization_id must be non-empty")
     if not cluster_id.strip():
@@ -274,9 +235,8 @@ def to_qovery_api_payloads(
     if not registry_id.strip():
         raise QoveryRenderError("missing_registry_id", "registry_id must be non-empty")
 
-    containers = tuple(
-        _container_payload(svc, registry_id=registry_id) for svc in spec.services
-    )
+    resolved_mode = mode or spec.environment_mode
+    containers = tuple(_container_payload(svc, registry_id=registry_id) for svc in spec.services)
     jobs = tuple(_job_payload(job, registry_id=registry_id) for job in spec.jobs)
     aliases: list[tuple[str, str, str]] = []
     for svc in spec.services:
@@ -292,7 +252,7 @@ def to_qovery_api_payloads(
         },
         environment_payload={
             "name": spec.environment_name,
-            "mode": mode,
+            "mode": resolved_mode.value,
             "cluster": cluster_id,
         },
         container_payloads=containers,
@@ -307,105 +267,8 @@ def to_qovery_api_payloads(
 
 
 def render_qovery_terraform(spec: QoveryDeploymentSpec) -> str:
-    """Render pure Terraform HCL for the ``qovery/qovery ~> 1.0`` provider.
-
-    Does not touch disk. Operators write this to a dedicated Terraform workspace (not a
-    ``qovery.yaml`` — Qovery has no repo manifest).
-    """
-    lines: list[str] = [
-        "# Generated by paretoplanner.deploy.qovery_adapter (pure projection; no qovery.yaml)",
-        "terraform {",
-        '  required_version = ">= 1.0"',
-        "  required_providers {",
-        "    qovery = {",
-        '      source  = "qovery/qovery"',
-        '      version = "~> 1.0"',
-        "    }",
-        "  }",
-        "}",
-        "",
-        'provider "qovery" {',
-        "  token = var.qovery_access_token",
-        "}",
-        "",
-        'variable "qovery_access_token" { type = string; sensitive = true }',
-        'variable "qovery_organization_id" { type = string }',
-        'variable "qovery_cluster_id" { type = string }',
-        'variable "qovery_registry_id" { type = string }',
-        "",
-        'resource "qovery_project" "hybrid" {',
-        "  organization_id = var.qovery_organization_id",
-        f'  name            = "{spec.project_name}"',
-        "}",
-        "",
-        'resource "qovery_environment" "hybrid" {',
-        "  project_id = qovery_project.hybrid.id",
-        "  cluster_id = var.qovery_cluster_id",
-        f'  name       = "{spec.environment_name}"',
-        '  mode       = "PRODUCTION"',
-        "}",
-        "",
-    ]
-
-    for svc in spec.services:
-        tf_id = _slug_tf(svc.name)
-        args_hcl = ", ".join(f'"{a}"' for a in svc.arguments)
-        lines.extend(
-            [
-                f'resource "qovery_container" "{tf_id}" {{',
-                "  environment_id        = qovery_environment.hybrid.id",
-                "  registry_id           = var.qovery_registry_id",
-                f'  name                  = "{svc.name}"',
-                f'  image_name            = "{svc.image_name}"',
-                f'  tag                   = "{svc.image_tag}"',
-                f"  arguments             = [{args_hcl}]",
-                f"  cpu                   = {svc.cpu_millicores}",
-                f"  memory                = {svc.memory_mb}",
-                f"  min_running_instances = {svc.min_running_instances}",
-                f"  max_running_instances = {svc.max_running_instances}",
-                "  ports = [{",
-                f"    internal_port       = {svc.health_check_port}",
-                "    external_port       = 443",
-                '    protocol            = "HTTP"',
-                f"    publicly_accessible = {str(svc.node_pool == 'gpu').lower()}",
-                "  }]",
-                "  healthchecks = {",
-                "    readiness_probe = {",
-                f'      type                  = {{ http = {{ path = "{svc.health_check_path}", port = {svc.health_check_port} }} }}',
-                f"      initial_delay_seconds = {60 if svc.node_pool == 'gpu' else 15}",
-                "      period_seconds        = 15",
-                "    }",
-                "  }",
-                "}",
-                "",
-            ]
-        )
-
-    for job in spec.jobs:
-        tf_id = _slug_tf(job.name)
-        lines.extend(
-            [
-                f'resource "qovery_job" "{tf_id}" {{',
-                "  environment_id = qovery_environment.hybrid.id",
-                f'  name           = "{job.name}"',
-                f"  cpu            = {int(job.vcpu_count * 1000)}",
-                f"  memory         = {int(job.ram_gb * 1000)}",
-                "  schedule = {",
-                f'    cronjob = {{ scheduled_at = "{job.schedule_cron}" }}',
-                "  }",
-                "  source = {",
-                "    image = {",
-                "      registry_id = var.qovery_registry_id",
-                f'      name        = "{job.image_name}"',
-                f'      tag         = "{job.image_tag}"',
-                "    }",
-                "  }",
-                "}",
-                "",
-            ]
-        )
-
-    return "\n".join(lines)
+    """Render OpenTofu-compatible HCL (``>= 1.6``) via :func:`render_opentofu_qovery_hcl`."""
+    return render_opentofu_qovery_hcl(spec)
 
 
 def render_keda_scaled_objects(
@@ -414,56 +277,116 @@ def render_keda_scaled_objects(
     namespace: str = "default",
     prometheus_address: str = "http://kube-prometheus-stack-prometheus.monitoring:9090",
 ) -> str:
-    """Render KEDA ``ScaledObject`` YAML documents for every GPU serving service.
+    """Render KEDA ``ScaledObject`` YAML via :func:`build_keda_scaled_objects_yaml`."""
+    return build_keda_scaled_objects_yaml(
+        spec.services,
+        namespace=namespace,
+        prometheus_address=prometheus_address,
+    )
 
-    Scales on demand signals (queue depth + KV-cache pressure + EPP running requests), never on
-    GPU utilization. Bounded by each service's ``min_running_instances`` and
-    ``max_running_instances`` (already capped to ``cloud_tier`` GPU capacity).
+
+def _to_plain_dict(item: Any) -> dict[str, Any]:
+    """Convert a ``qovery`` SDK model instance or dict to a plain dictionary."""
+    if isinstance(item, dict):
+        return item
+    if hasattr(item, "to_dict"):
+        return dict(item.to_dict())
+    return dict(vars(item))
+
+
+class QoverySdkAdapter(BaseOrchestratorAdapter):
+    """Qovery adapter backed by the official ``qovery`` Python SDK (``qovery-client-python``).
+
+    Inherits :class:`BaseOrchestratorAdapter` so callers can swap between Qovery SDK, Qovery CLI,
+    AWS, GCP, or On-Premise adapters uniformly. Accepts an injected ``api_client`` or API
+    instances for deterministic offline unit testing.
     """
-    docs: list[str] = []
-    for svc in spec.services:
-        if svc.node_pool != "gpu":
-            continue
-        docs.append(
-            "\n".join(
-                [
-                    "apiVersion: keda.sh/v1alpha1",
-                    "kind: ScaledObject",
-                    "metadata:",
-                    f"  name: {svc.name}-demand-scaler",
-                    f"  namespace: {namespace}",
-                    "spec:",
-                    "  scaleTargetRef:",
-                    f"    name: {svc.name}",
-                    "  pollingInterval: 15",
-                    "  cooldownPeriod: 300",
-                    f"  minReplicaCount: {svc.min_running_instances}",
-                    f"  maxReplicaCount: {svc.max_running_instances}",
-                    "  triggers:",
-                    "    - type: prometheus",
-                    "      metadata:",
-                    f"        serverAddress: {prometheus_address}",
-                    '        query: sum(vllm:num_requests_waiting{service="' + svc.name + '"})',
-                    '        threshold: "4"',
-                    "    - type: prometheus",
-                    "      metadata:",
-                    f"        serverAddress: {prometheus_address}",
-                    '        query: avg(vllm:kv_cache_usage_perc{service="' + svc.name + '"})',
-                    '        threshold: "0.75"',
-                ]
+
+    provider_name: str = "qovery-sdk"
+
+    def __init__(
+        self,
+        *,
+        api_token: str | None = None,
+        host: str = "https://api.qovery.com",
+        org_api: Any | None = None,
+        clusters_api: Any | None = None,
+    ) -> None:
+        if org_api is not None and clusters_api is not None:
+            self._org_api = org_api
+            self._clusters_api = clusters_api
+            return
+
+        if not QOVERY_SDK_AVAILABLE or qovery_sdk is None:
+            raise QoveryRenderError(
+                "qovery_sdk_not_installed",
+                "qovery Python SDK is not installed; install paretoplanner[deploy]",
             )
-        )
-    return "\n---\n".join(docs)
+        if not api_token:
+            raise QoveryRenderError(
+                "qovery_missing_token",
+                "api_token is required for QoverySdkAdapter (never hardcode tokens in source)",
+            )
+
+        cfg = qovery_sdk.Configuration(host=host)
+        cfg.api_key["ApiKeyAuth"] = f"Token {api_token}"
+        client = qovery_sdk.ApiClient(cfg)
+        self._org_api = org_api or qovery_org_api.OrganizationMainCallsApi(client)
+        self._clusters_api = clusters_api or qovery_clusters_api.ClustersApi(client)
+
+    def list_organizations(self) -> list[dict[str, Any]]:
+        try:
+            resp = self._org_api.list_organization()
+        except Exception as exc:
+            raise QoveryRenderError("qovery_no_organization", str(exc)) from exc
+        results = getattr(resp, "results", None)
+        if results is None and isinstance(resp, dict):
+            results = resp.get("results", [])
+        orgs = [_to_plain_dict(item) for item in (results or [])]
+        if not orgs:
+            raise QoveryRenderError("qovery_no_organization", "no Qovery organizations found")
+        return orgs
+
+    def list_ready_clusters(self, organization_id: str) -> list[dict[str, Any]]:
+        try:
+            resp = self._clusters_api.list_organization_cluster(organization_id)
+        except Exception as exc:
+            raise QoveryRenderError("qovery_cluster_list_failed", str(exc)) from exc
+        results = getattr(resp, "results", None)
+        if results is None and isinstance(resp, dict):
+            results = resp.get("results", [])
+        clusters = [_to_plain_dict(item) for item in (results or [])]
+        ready = [c for c in clusters if str(c.get("status", "")).upper() in ("DEPLOYED", "READY")]
+        if not ready:
+            raise QoveryRenderError(
+                "qovery_no_ready_cluster",
+                f"organization {organization_id} has no DEPLOYED/READY cluster",
+            )
+        return ready
+
+    def render_spec(
+        self,
+        env: HybridEnvironment,
+        *,
+        kv_plan: KVPlan | None = None,
+        handoff: HandoffBreakEven | None = None,
+        model_id: str | None = None,
+    ) -> QoveryDeploymentSpec:
+        return render_qovery_spec(env, kv_plan=kv_plan, handoff=handoff, model_id=model_id)
 
 
-class QoveryCliAdapter:
-    """CLI-backed execution adapter using ``qovery api`` (no raw token handling).
+class QoveryCliAdapter(BaseOrchestratorAdapter):
+    """CLI-backed Qovery adapter using ``qovery api`` (no raw token handling).
 
-    Uses the locally authenticated Qovery CLI session so no credentials ever flow through Python
-    variables or logs. Fails closed if no organization or no DEPLOYED/READY cluster exists.
+    Inherits :class:`BaseOrchestratorAdapter` alongside :class:`QoverySdkAdapter`. Uses the
+    locally authenticated Qovery CLI session so no credentials ever flow through Python variables.
     """
 
-    def __init__(self, runner: Callable[[list[str], str | None], tuple[int, str, str]] | None = None) -> None:
+    provider_name: str = "qovery-cli"
+
+    def __init__(
+        self, runner: Callable[[list[str], str | None], tuple[int, str, str]] | None = None
+    ) -> None:
         self._runner = runner or self._default_runner
 
     @staticmethod
@@ -496,15 +419,28 @@ class QoveryCliAdapter:
         if not ready:
             raise QoveryRenderError(
                 "qovery_no_ready_cluster",
-                f"organization {organization_id} has no DEPLOYED/READY cluster (create one via qovery demo up or Console)",
+                f"organization {organization_id} has no DEPLOYED/READY cluster "
+                "(create one via qovery demo up or Console)",
             )
         return ready
+
+    def render_spec(
+        self,
+        env: HybridEnvironment,
+        *,
+        kv_plan: KVPlan | None = None,
+        handoff: HandoffBreakEven | None = None,
+        model_id: str | None = None,
+    ) -> QoveryDeploymentSpec:
+        return render_qovery_spec(env, kv_plan=kv_plan, handoff=handoff, model_id=model_id)
 
 
 __all__ = [
     "EnvironmentMode",
+    "QOVERY_SDK_AVAILABLE",
     "QoveryApiPlan",
     "QoveryCliAdapter",
+    "QoverySdkAdapter",
     "render_keda_scaled_objects",
     "render_qovery_terraform",
     "to_qovery_api_payloads",

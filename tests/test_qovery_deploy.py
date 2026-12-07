@@ -7,10 +7,13 @@ from pathlib import Path
 import pytest
 
 from paretoplanner.deploy import (
+    BaseDeploymentSpec,
+    BaseOrchestratorAdapter,
     QoveryApiPlan,
     QoveryCliAdapter,
     QoveryDeploymentSpec,
     QoveryRenderError,
+    QoverySdkAdapter,
     render_keda_scaled_objects,
     render_qovery_spec,
     render_qovery_terraform,
@@ -199,3 +202,33 @@ def test_qovery_helm_payload_uses_override_file_and_gpu_toleration():
     assert raw_files[0]["name"] == "override-values.yaml"
     assert "nvidia.com/gpu" in raw_files[0]["content"]
     assert helm_payload["ports"][0]["internal_port"] == 80
+
+
+def test_qovery_sdk_adapter_inherits_base_and_lists_ready_clusters():
+    class _FakeOrgApi:
+        def list_organization(self):
+            return {"results": [{"id": "org-1", "name": "Pareto-frontier"}]}
+
+    class _FakeClustersApi:
+        def list_organization_cluster(self, org_id: str):
+            return {
+                "results": [
+                    {"id": "clu-1", "name": "pareto-byok-l4", "status": "DEPLOYED"},
+                    {"id": "clu-2", "name": "pending", "status": "BUILDING"},
+                ]
+            }
+
+    sdk_adapter = QoverySdkAdapter(org_api=_FakeOrgApi(), clusters_api=_FakeClustersApi())
+    cli_adapter = QoveryCliAdapter()
+    assert isinstance(sdk_adapter, BaseOrchestratorAdapter)
+    assert isinstance(cli_adapter, BaseOrchestratorAdapter)
+
+    orgs = sdk_adapter.list_organizations()
+    assert orgs[0]["id"] == "org-1"
+    ready = sdk_adapter.list_ready_clusters("org-1")
+    assert len(ready) == 1 and ready[0]["id"] == "clu-1"
+
+    env = HybridEnvironment.from_yaml(ROOT / "examples" / "hybrid-edge-cloud.yaml")
+    spec = sdk_adapter.render_spec(env, model_id="Qwen/Qwen2.5-7B-Instruct-AWQ")
+    assert isinstance(spec, BaseDeploymentSpec)
+    assert spec.is_production is True
