@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
 from paretoplanner.deploy import (
@@ -32,8 +30,9 @@ from paretoplanner.environments import (
     WanLink,
 )
 from paretoplanner.runtime import KVBlockSpec, handoff_break_even
+from tests._helpers.paths import REPO_ROOT
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = REPO_ROOT
 
 
 def _make_hybrid(

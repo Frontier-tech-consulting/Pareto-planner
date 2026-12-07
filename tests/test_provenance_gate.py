@@ -7,10 +7,11 @@ name only; a routine rename would hide every regression behind a green check.
 from __future__ import annotations
 
 import importlib.util
-from pathlib import Path
 from typing import Any
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+from tests._helpers.paths import REPO_ROOT
+
+PROJECT_ROOT = REPO_ROOT
 
 
 def _load_gate() -> Any:

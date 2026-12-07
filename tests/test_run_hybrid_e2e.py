@@ -20,8 +20,9 @@ from paretoplanner.evidence import (
 )
 from paretoplanner.evidence.metrics import Metrics
 from paretoplanner.evidence.stack import DeviceKind, EdgeRuntime, RuntimeStack
+from tests._helpers.paths import REPO_ROOT
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = REPO_ROOT
 _spec = importlib.util.spec_from_file_location(
     "run_hybrid_e2e", ROOT / "tools" / "run_hybrid_e2e.py"
 )

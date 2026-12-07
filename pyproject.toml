@@ -111,4 +111,16 @@ ignore = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+# Put the repo root on sys.path so `from tests._helpers import ...` resolves in every module.
+pythonpath = ["."]
+# ``--strict-markers`` makes a typo in a tier marker a hard error instead of a silently ignored
+# annotation, which is what let the inline ``skipif`` gates drift across 8 modules.
+addopts = "-q --strict-markers"
+markers = [
+    "unit: pure functions and Pydantic models, no I/O",
+    "contract: Protocol/ABC conformance with injected fakes",
+    "integration: in-process composition (loader -> oracle -> evidence)",
+    "golden: pinned digests guarding byte-identical output",
+    "live: real infrastructure, opened only through a gate in tests/_helpers/live.py",
+    "requires(*names): skip when an optional dependency from pyproject extras is absent",
+]

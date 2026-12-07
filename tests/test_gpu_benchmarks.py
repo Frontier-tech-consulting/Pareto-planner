@@ -15,14 +15,15 @@ from __future__ import annotations
 
 import os
 import subprocess
-from pathlib import Path
 
 import pytest
+
+from tests._helpers.paths import REPO_ROOT
 
 # The Triton kernel model is a separate example repo; this suite only drives it
 # when it is checked out as a sibling (``examples/ohlala-kernel-example`` or the
 # upstream kernel-engineering tree). Standalone checkouts skip these tests.
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = REPO_ROOT
 OHLALA_DIR = PROJECT_ROOT.parent / "kernel-engineering" / "ohlala-v1-model"
 
 GPU_REQUIRED = pytest.mark.skipif(

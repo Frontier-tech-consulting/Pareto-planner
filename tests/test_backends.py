@@ -6,7 +6,6 @@ import json
 import os
 import shutil
 import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -25,9 +24,9 @@ from paretoplanner.targets import (
     get_backend,
     resolve,
 )
+from tests._helpers.paths import EXAMPLES_DIR, REPO_ROOT
 
-PARETO_ROOT = Path(__file__).resolve().parents[1]
-EXAMPLES_DIR = PARETO_ROOT / "examples"
+PARETO_ROOT = REPO_ROOT
 
 
 def test_backend_registry_is_immutable_and_has_expected_entries():

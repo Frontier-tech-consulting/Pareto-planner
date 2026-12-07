@@ -8,7 +8,6 @@ conform to.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -29,8 +28,9 @@ from paretoplanner.standards import (
     stage_intent_spec,
     vendor_mapping,
 )
+from tests._helpers.paths import REPO_ROOT
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = REPO_ROOT
 GOLDEN_ARTIFACT = ROOT / "specs" / "13-runtime-middle-layer" / "stage-intent.v1.json"
 
 #: Pinned v1 membership, in pipeline order. Changing this tuple is a deliberate standards version

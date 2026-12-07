@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
 from paretoplanner.environments import load_environment
@@ -29,8 +27,7 @@ from paretoplanner.simulate import (
 )
 from paretoplanner.targets import QuantId, get, get_backend
 from paretoplanner.workload import ModelArchSpec, WorkloadSpec
-
-EXAMPLES_DIR = Path(__file__).resolve().parents[1] / "examples"
+from tests._helpers.paths import EXAMPLES_DIR
 
 
 def test_nvfp4_microscaling_physics_and_uncited_unscored_bucket():

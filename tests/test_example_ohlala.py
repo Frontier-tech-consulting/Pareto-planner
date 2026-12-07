@@ -16,8 +16,9 @@ from pathlib import Path
 import pytest
 
 from paretoplanner.evidence import EvidenceStore, import_l0_jsonl, validate_l0_evidence_gate
+from tests._helpers.paths import REPO_ROOT
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = REPO_ROOT
 EXAMPLE = PROJECT_ROOT / "examples" / "ohlala-kernel-example"
 EMITTER = EXAMPLE / "emit_l0.py"
 RESULTS = EXAMPLE / "results"

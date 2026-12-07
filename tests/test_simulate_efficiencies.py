@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path
 
 import pytest
 
@@ -29,9 +28,10 @@ from paretoplanner.targets.dsl_lowering import (
     resolve_lowering,
 )
 from paretoplanner.workload import WorkloadSpec
+from tests._helpers.paths import EXAMPLES_DIR, REPO_ROOT
 
-ROOT = Path(__file__).resolve().parents[1]
-EXAMPLES = ROOT / "examples"
+ROOT = REPO_ROOT
+EXAMPLES = EXAMPLES_DIR
 
 
 def _digest(records) -> str:

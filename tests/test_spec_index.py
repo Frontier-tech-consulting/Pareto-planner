@@ -11,7 +11,9 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+from tests._helpers.paths import REPO_ROOT
+
+ROOT = REPO_ROOT
 
 _spec = importlib.util.spec_from_file_location(
     "check_spec_index", ROOT / "tools" / "check_spec_index.py"

@@ -20,8 +20,9 @@ from paretoplanner.environments import (
     load_environment,
 )
 from paretoplanner.evidence.stack import DeviceKind
+from tests._helpers.paths import REPO_ROOT
 
-ROOT = __import__("pathlib").Path(__file__).resolve().parents[1]
+ROOT = REPO_ROOT
 
 
 def test_edge_example_loads_and_counts_devices():

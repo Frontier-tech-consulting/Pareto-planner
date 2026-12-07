@@ -22,8 +22,9 @@ from paretoplanner.deploy.opentofu import (
 )
 from paretoplanner.deploy.qovery import QoveryServiceSpec, render_qovery_spec
 from paretoplanner.environments import HybridEnvironment
+from tests._helpers.paths import REPO_ROOT
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = REPO_ROOT
 
 
 class _FakeTofuRunner:
