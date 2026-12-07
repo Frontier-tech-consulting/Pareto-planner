@@ -77,9 +77,27 @@ _QAI_HUB_EXPORTS = frozenset(
     }
 )
 
+_DDP_EXPORTS = frozenset(
+    {
+        "CommandOutput",
+        "CommandRunner",
+        "DdpDeviceSpec",
+        "DdpEdgeConfig",
+        "DdpEdgeResult",
+        "DdpError",
+        "DdpParsedMetrics",
+        "SubprocessCommandRunner",
+        "build_ddp_submit_command",
+        "estimated_ddp_cost_usd",
+        "metrics_from_ddp",
+        "parse_ddp_benchmark_output",
+        "run_ddp_edge_bench",
+    }
+)
+
 
 def __getattr__(name: str):
-    """Lazily expose session & QAI Hub runner symbols to avoid an evidence<->edge import cycle."""
+    """Lazily expose session, QAI Hub, and DDP runner symbols to avoid an evidence<->edge import cycle."""
     if name in _SESSION_EXPORTS:
         from paretoplanner.edge import session
 
@@ -88,12 +106,23 @@ def __getattr__(name: str):
         from paretoplanner.edge import qai_hub_runner
 
         return getattr(qai_hub_runner, name)
+    if name in _DDP_EXPORTS:
+        from paretoplanner.edge import ddp_runner
+
+        return getattr(ddp_runner, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = [
     "BackendProbe",
     "CapabilityMatrix",
+    "CommandOutput",
+    "CommandRunner",
     "DOCUMENTED_BACKENDS",
+    "DdpDeviceSpec",
+    "DdpEdgeConfig",
+    "DdpEdgeResult",
+    "DdpError",
+    "DdpParsedMetrics",
     "EdgeRuntime",
     "EnvironmentState",
     "ExecutionAudit",
@@ -105,21 +134,27 @@ __all__ = [
     "LiteRTSessionResult",
     "ProbeLayer",
     "QAI_HUB_AVAILABLE",
+    "SubprocessCommandRunner",
     "TimingSource",
     "backend_name",
+    "build_ddp_submit_command",
     "bytes_to_mb",
     "capture_environment_state",
     "documented_support",
+    "estimated_ddp_cost_usd",
     "litert_backend_classes",
+    "metrics_from_ddp",
     "metrics_from_litert_benchmark_info",
     "metrics_from_litert_published",
     "metrics_from_litert_session",
     "metrics_from_qai_hub",
+    "parse_ddp_benchmark_output",
     "probe_host",
     "probe_sdk_constructible",
     "probe_target_device",
     "qai_hub_compute_units",
     "qai_hub_job_types",
+    "run_ddp_edge_bench",
     "run_litert_session",
     "us_to_ms",
     "verify_target_backend",
