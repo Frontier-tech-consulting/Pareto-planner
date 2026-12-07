@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from enum import StrEnum
 from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -11,6 +12,15 @@ from paretoplanner.evidence.stack import DeviceKind, NumericsSpec, RuntimeStack
 from paretoplanner.targets import ISA, QuantId
 from paretoplanner.targets import get as get_target
 from paretoplanner.targets.backends import resolve as resolve_backend
+
+
+class EnvironmentMode(StrEnum):
+    """Deployment lifecycle stage for an environment (shared across environments and deploy)."""
+
+    PRODUCTION = "PRODUCTION"
+    STAGING = "STAGING"
+    DEVELOPMENT = "DEVELOPMENT"
+    PREVIEW = "PREVIEW"
 
 
 class EdgeDevice(BaseModel):

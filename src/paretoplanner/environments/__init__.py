@@ -25,6 +25,7 @@ from paretoplanner.environments._models import (
     EdgeDevice,
     EdgeEnvironment,
     EnvironmentCost,
+    EnvironmentMode,
     RackEnvironment,
     RackNode,
 )
@@ -125,6 +126,7 @@ __all__ = [
     "Environment",
     "EnvironmentCost",
     "EnvironmentFile",
+    "EnvironmentMode",
     "HybridEnvironment",
     "RackEnvironment",
     "RackNode",
