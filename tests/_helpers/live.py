@@ -141,6 +141,12 @@ LIVE_GATES: dict[str, LiveGate] = {
             cost_per_run_usd=0.50,
         ),
         LiveGate(
+            name="vllm-endpoint",
+            env_var="PARETO_VLLM_TESTS",
+            touches="A deployed vLLM endpoint over HTTPS (/metrics cache_config_info, streaming)",
+            cost_per_run_usd=0.0,
+        ),
+        LiveGate(
             name="bigquery",
             env_var="PARETO_BIGQUERY_TESTS",
             touches="Google BigQuery (one SELECT job against the configured project; bytes scanned)",

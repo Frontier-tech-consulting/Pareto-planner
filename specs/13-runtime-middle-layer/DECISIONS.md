@@ -390,3 +390,60 @@ not.
 `check_provenance_honesty` pass. The throughput table in `docs/results/dlt-dataplane-throughput.md` was
 re-measured after the counting fix (the numbers moved by under 5 %, which is the useful confirmation that
 the single-run figures were never wrong — only the multi-run ones were).
+
+## 2026-12-07 — S2.4 validated against an engine, on two hardware profiles
+
+The tier arithmetic is now checked against the thing it claims to model. Recorded run:
+`docs/results/s2.4-two-profile-validation.md`.
+
+**Profile A — cluster (GKE L4 + CPU node + S24).** vLLM 0.34.0 serving Qwen2.5-7B-AWQ reported
+`num_gpu_blocks=14848`, `block_size=16`, `kv_cache_max_concurrency=58.0`, `kv_cache_size_tokens=237568`,
+`gpu_memory_utilization=0.9`. Our oracle, fed the engine-implied non-KV footprint (7.977 GB), predicts
+**14 822 blocks (−0.18 %)** and reproduces **58** sequences-per-4096 exactly.
+
+**The finding worth keeping is about the input, not the arithmetic.** With a naive AWQ weight estimate
+(4.2 GB) the same code over-predicts by **27.7 %** — it would have promised ~4 100 blocks the engine does
+not have. The engine's own numbers imply 7.977 GB of non-KV memory, i.e. weights **plus CUDA graphs,
+activations and allocator slack**, which no weight-count term can see. Planning rule adopted:
+`weights_gb = params_b × bytes_per_weight × 1.9 (±10 %)` until a calibration run replaces the 1.9, and
+`weights_gb` stays an explicit labelled parameter. A test now asserts the naive estimate *keeps* failing,
+so nobody "fixes" the tolerance instead of the input.
+
+**Measured server-side, not inferred from a client timer.** `/metrics` gave prefill **2 519 tok/s**
+(`kv_computed_tokens_sum / prefill_time_sum`), decode **52.8 tok/s** (18.9 ms ITL), server TTFT **110 ms**
+against a client TTFT of **371.7 ms**. So **262 ms — 71 % of every user-visible TTFT on this path — is the
+WAN and gateway, not the model.** Prefix caching was provably engaged: 17 712 hits / 26 412 queries (67.1 %).
+
+**Tier verdicts on the real CPU node** (measured 0.172 GB/s overlay read, 25 GB/s host RAM assumed):
+host-ram spilling beats re-prefill by **172×**; NVMe by only **1.19×** — it passes, but a 17 % slower disk
+or a `safety_margin` of 1.2 (6.40 ms > 6.351 ms saved) flips it. Both bounds are pinned, because a marginal
+verdict that is only ever asserted as "true" is not tested.
+
+**The edge→cloud handoff is refused for two independent reasons.** Phone SLM (Llama-3.2-1B, 16 L/8 KV/64 d)
+→ 7B server: `incompatible_kv_geometry`, so re-prefill is mandatory; and even if geometry permitted it, the
+0.0671 GB payload takes **34.7 s** on the measured 1.93 MB/s link against **813 ms** of re-prefill — the
+link is **43× below break-even**. On a consumer WAN the answer is "send tokens, not KV", decided on measured
+inputs rather than a paper bandwidth.
+
+**Profile B — serverless (Modal H100 + S25/S26).** Measured H100 80 GB HBM3, `[9,0]`, 2 923 GB/s DRAM and
+**10.6 GB/s host-RAM** (so host spilling is 0.087 ms/block, still 73× inside break-even). Edge tiers are
+priced with **zero** tiers on purpose: a phone has one unified memory pool and no separately-costed host or
+NVMe link, so a spill verdict there would be fiction. Concurrency on 12 GB unified: Llama-3.2-1B **61** @
+4096, Qwen3-1.7B **16** @ 4096.
+
+**A product-relevant coverage gap, recorded rather than papered over.** No published LLM runtime covers the
+**Snapdragon 8 Gen 3 (S24)**: `qai-hub-models perf` returns nothing for seven LLM recipes, and
+Llama-3.2-1B's `supported_chipsets` omits sm8650 (it starts at 8 Elite / sm8750). The S24 hardware is
+capable (Hexagon v75, fp16, weight sharing) — the runtime family does not target it. Any plan that assumed
+"S24 for the edge SLM" needs an S25-class handset or a rented-device GGUF measurement. Substituting S25
+numbers and calling them S24 would have hidden exactly this.
+
+**Alternatives rejected.** *Trust the oracle because its hand-arithmetic unit tests pass* (they only prove
+internal consistency — the engine disagrees by 28 % on the input). *Loosen the block tolerance to the naive
+number* (that is fitting the model to the wrong input). *Use client TTFT as the prefill rate* (it is 3.4×
+the truth on this path because the WAN dominates). *Price a phone's NVMe tier* (no measured link, no
+separate tier: a fabricated verdict). *Report S25 results as S24 results* (see above).
+
+**Gates.** `G-kv-engine` added (11 → 16 gates in Spec 13): concurrency exact, blocks within 2 %, and the
+naive-estimate over-prediction asserted. A live re-check runs behind the new `vllm-endpoint` gate and
+passed against the running cluster.
