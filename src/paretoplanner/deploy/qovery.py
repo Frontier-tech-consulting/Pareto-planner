@@ -1,9 +1,11 @@
 """Pure Qovery deployment renderer from a validated :class:`HybridEnvironment` (Spec 13, ticket #4).
 
 Qovery has **no repository manifest** (``qovery.yaml`` does not exist). Configuration lives in
-Qovery itself via the Terraform provider (``qovery/qovery``) or CLI/API. This module is the pure
+Qovery itself via OpenTofu / Terraform (``qovery/qovery``) or CLI/API/SDK. This module is the pure
 projection seam: it maps ``HybridEnvironment`` (+ optional S2.1 ``KVPlan`` / ``HandoffBreakEven``)
-into a declarative :class:`QoveryDeploymentSpec` that Spec 08's Terraform/KEDA/EPP emitters consume.
+into a declarative :class:`QoveryDeploymentSpec` (subclass of :class:`BaseDeploymentSpec`) using
+typed definitions from :mod:`paretoplanner.deploy.catalogue` and
+:mod:`paretoplanner.deploy.runtimes`.
 
 Zero I/O, zero vendor branches in ``simulate/`` or ``planner/``, and fail-closed on named reasons.
 """
@@ -13,62 +15,24 @@ from __future__ import annotations
 import math
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-from paretoplanner.environments.hybrid import HybridEnvironment
+from paretoplanner.deploy.base import BaseDeploymentSpec
+from paretoplanner.deploy.catalogue import (
+    MachineSpec,
+    derive_host_resources_per_gpu,
+    lookup_gpu_catalogue,
+)
+from paretoplanner.deploy.runtimes import (
+    DEFAULT_DATA_PLANE_RUNTIME,
+    KEDA_DEMAND_SIGNALS,
+    resolve_serving_runtime,
+)
+from paretoplanner.environments import EnvironmentMode, HybridEnvironment
 from paretoplanner.runtime.kv_cache import HandoffBreakEven, KVPlan, Provenance
 from paretoplanner.targets import get as get_target
 
 WorkloadProfile = Literal["general", "prefix_heavy", "max_throughput"]
-
-#: Cloud GPU instance families per ISATarget preset (vendor_claim, 2026-12-06).
-_GPU_INSTANCE_FAMILIES: dict[str, tuple[str, ...]] = {
-    "nvidia/ada-l4": ("g6.xlarge", "g6.12xlarge", "g2-standard-4", "g2-standard-48"),
-    "nvidia/ampere-a100-40gb": ("p4d.24xlarge", "a2-highgpu-1g", "a2-highgpu-8g"),
-    "nvidia/hopper-h100-sxm": ("p5.48xlarge", "a3-highgpu-8g", "scw-h100-sxm"),
-    "nvidia/blackwell-b200": ("p6-b200", "a4-highgpu-8g"),
-    "amd/cdna3-mi300x": ("byok-rocm-mi300x",),
-    "amd/cdna4-mi355x": ("byok-rocm-mi355x",),
-}
-
-#: Container image, pinned default tag (Qovery API rejects `latest`), readiness endpoint,
-#: and OpenAI API surface per serving engine (vendor_claim).
-_RUNTIME_IMAGES: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
-    "vllm": (
-        "vllm/vllm-openai",
-        "v0.34.0",
-        "/health",
-        ("/v1/completions", "/v1/chat/completions", "/v1/models"),
-    ),
-    "sglang": (
-        "lmsysorg/sglang",
-        "v0.4.3",
-        "/health_generate",
-        ("/v1/completions", "/v1/chat/completions", "/v1/models"),
-    ),
-    "llmd": (
-        "ghcr.io/llm-d/llm-d",
-        "v1.0.0",
-        "/health",
-        ("/v1/completions", "/v1/chat/completions", "/v1/models"),
-    ),
-    "tensorrt-llm": (
-        "nvcr.io/nvidia/tritonserver",
-        "25.01-trtllm-python-py3",
-        "/v2/health/ready",
-        ("/v1/chat/completions", "/v2/models"),
-    ),
-}
-
-_DATA_PLANE_IMAGE = "ghcr.io/dlt-hub/dlt-worker"
-_DATA_PLANE_TAG = "1.6.1"
-
-#: Demand-side KEDA + EPP autoscaling signals (GPU utilization is excluded: active batching pins it ~100%).
-_KEDA_DEMAND_SIGNALS: tuple[str, ...] = (
-    "vllm:num_requests_waiting",
-    "vllm:kv_cache_usage_perc",
-    "llm_d_epp_request_running",
-)
 
 
 class QoveryRenderError(ValueError):
@@ -81,6 +45,8 @@ class QoveryRenderError(ValueError):
 
 class QoveryGpuPoolSpec(BaseModel):
     """One Qovery cluster GPU node-pool entry derived from a :class:`RackNode`."""
+
+    model_config = ConfigDict(frozen=True)
 
     node_pool_name: str
     target_key: str
@@ -95,6 +61,8 @@ class QoveryGpuPoolSpec(BaseModel):
 
 class QoveryServiceSpec(BaseModel):
     """One Qovery container service (serving pool or data-plane service)."""
+
+    model_config = ConfigDict(frozen=True)
 
     name: str
     role: Literal["prefill", "decode", "collocated", "data_plane"]
@@ -119,11 +87,13 @@ class QoveryServiceSpec(BaseModel):
 class QoveryJobSpec(BaseModel):
     """One scheduled Qovery job (runs on the tainted ``cronjob`` node pool)."""
 
+    model_config = ConfigDict(frozen=True)
+
     name: str
     node_pool: Literal["cronjob"] = "cronjob"
     schedule_cron: str
     image_name: str
-    image_tag: str = _DATA_PLANE_TAG
+    image_tag: str = DEFAULT_DATA_PLANE_RUNTIME.pinned_tag
     vcpu_count: int = Field(ge=1)
     ram_gb: float = Field(gt=0.0)
     nvme_gb: float = Field(ge=0.0)
@@ -131,6 +101,8 @@ class QoveryJobSpec(BaseModel):
 
 class QoveryEdgeCascadeSpec(BaseModel):
     """Client-side edge delegation metadata + WAN gateway alias (not deployed as a pod)."""
+
+    model_config = ConfigDict(frozen=True)
 
     edge_target: str
     runtime: str
@@ -143,47 +115,18 @@ class QoveryEdgeCascadeSpec(BaseModel):
     gateway_alias: str = "CLOUD_GATEWAY_URL"
 
 
-class QoveryDeploymentSpec(BaseModel):
+class QoveryDeploymentSpec(BaseDeploymentSpec):
     """Complete declarative Qovery deployment plan projected from :class:`HybridEnvironment`."""
 
-    project_name: str
-    environment_name: str
-    cluster_name: str
-    byok_required: bool
     gpu_pools: tuple[QoveryGpuPoolSpec, ...]
     services: tuple[QoveryServiceSpec, ...]
     jobs: tuple[QoveryJobSpec, ...]
     edge_cascade: QoveryEdgeCascadeSpec
-    warnings: tuple[str, ...] = ()
-    provenance: Provenance = "modelled"
 
-
-def _select_image(engine: str, vendor: str) -> tuple[str, str, str, tuple[str, ...]]:
-    if engine not in _RUNTIME_IMAGES:
-        raise QoveryRenderError(
-            "unsupported_serving_engine",
-            f"engine {engine!r} has no Qovery container mapping; supported: {sorted(_RUNTIME_IMAGES)}",
-        )
-    if engine == "tensorrt-llm" and vendor != "nvidia":
-        raise QoveryRenderError(
-            "unsupported_runtime_target",
-            f"tensorrt-llm is NVIDIA-only, cannot deploy onto vendor={vendor!r}",
-        )
-    image, tag, health, endpoints = _RUNTIME_IMAGES[engine]
-    if engine == "vllm" and vendor == "amd":
-        image = "rocm/vllm"
-    return image, tag, health, endpoints
-
-
-def _host_resources_per_gpu(target_key: str) -> tuple[int, int]:
-    """Safe allocatable host CPU (millicores) and RAM (MB) per GPU for cloud VM shapes.
-
-    For example a GCP ``g2-standard-4`` (1x L4) has 4 vCPU (~3920m allocatable) and 16 GB RAM
-    (~13.6 Gi allocatable), so requesting 8000m / 32000 MB per GPU would stay unschedulable.
-    """
-    if target_key == "nvidia/ada-l4":
-        return 2000, 10240
-    return 4000, 16384
+    @property
+    def gpu_services(self) -> tuple[QoveryServiceSpec, ...]:
+        """Return only the GPU-scheduled serving services in this plan."""
+        return tuple(s for s in self.services if s.node_pool == "gpu")
 
 
 def render_qovery_spec(
@@ -192,9 +135,11 @@ def render_qovery_spec(
     kv_plan: KVPlan | None = None,
     handoff: HandoffBreakEven | None = None,
     workload_profile: WorkloadProfile = "general",
+    environment_mode: EnvironmentMode = EnvironmentMode.PRODUCTION,
     byok: bool | None = None,
     require_kv_handoff: bool = False,
     model_id: str | None = None,
+    machine_override: MachineSpec | None = None,
 ) -> QoveryDeploymentSpec:
     """Pure, deterministic projection from a validated :class:`HybridEnvironment` to Qovery.
 
@@ -204,11 +149,14 @@ def render_qovery_spec(
         handoff: Optional S2.1 :class:`HandoffBreakEven`; ``incompatible_kv_geometry`` fails closed
             when ``require_kv_handoff=True``, otherwise switches the cascade to raw-token re-prefill.
         workload_profile: Workload hint (``general`` | ``prefix_heavy`` | ``max_throughput``).
+        environment_mode: Lifecycle mode from :class:`~paretoplanner.environments.EnvironmentMode`.
         byok: Force BYOK cluster mode; inferred ``True`` for ``sovereign_capex`` environments.
         require_kv_handoff: Fail closed on ``incompatible_kv_geometry`` instead of falling back.
+        model_id: Optional served HuggingFace model ID appended as ``--model <id>``.
+        machine_override: Optional :class:`MachineSpec` overriding the default catalogue VM shape.
 
     Returns:
-        A :class:`QoveryDeploymentSpec` ready for Spec 08 Terraform/KEDA/CLI emission.
+        A :class:`QoveryDeploymentSpec` ready for Qovery SDK/CLI/Helm/OpenTofu emission.
 
     Raises:
         QoveryRenderError: On ``vram_oom``, ``unsupported_managed_gpu_vendor``,
@@ -232,28 +180,31 @@ def render_qovery_spec(
             "incompatible_kv_geometry: cascade configured for raw-token re-prefill (no KV reuse)"
         )
 
-    is_byok = byok if byok is not None else (env.cost is not None and env.cost.model == "sovereign_capex")
+    is_byok = (
+        byok if byok is not None else (env.cost is not None and env.cost.model == "sovereign_capex")
+    )
     spot_ok = env.cost is None or env.cost.model == "cloud_opex"
 
     gpu_pools: list[QoveryGpuPoolSpec] = []
     services: list[QoveryServiceSpec] = []
 
     data_svc_name = f"{env.name}-data-plane"
+    dp_runtime = DEFAULT_DATA_PLANE_RUNTIME
     services.append(
         QoveryServiceSpec(
             name=data_svc_name,
             role="data_plane",
             node_pool="stable",
-            image_name=_DATA_PLANE_IMAGE,
-            image_tag=_DATA_PLANE_TAG,
+            image_name=dp_runtime.image_name,
+            image_tag=dp_runtime.pinned_tag,
             cpu_millicores=min(int(env.data_plane.vcpu_count * 1000), 2000),
             memory_mb=min(int(env.data_plane.ram_gb * 1000), 4096),
             gpu_count=0,
             ephemeral_storage_gib=10,
             min_running_instances=1,
             max_running_instances=2,
-            health_check_path="/healthz",
-            health_check_port=8080,
+            health_check_path=dp_runtime.health_check_path,
+            health_check_port=dp_runtime.default_port,
             provenance=env.data_plane.provenance,
         )
     )
@@ -268,25 +219,30 @@ def render_qovery_spec(
                 "(set byok=True or cost.model=sovereign_capex); managed EKS/AKS pools target nvidia.com/gpu",
             )
 
-        gpu_resource = "nvidia.com/gpu" if target.vendor == "nvidia" else f"{target.vendor}.com/gpu"
+        catalogue_entry = lookup_gpu_catalogue(node.target)
         total_node_gpus = node.count * node.gpus_per_node
         max_replicas = math.floor(total_node_gpus / node.tp_degree)
-        families = _GPU_INSTANCE_FAMILIES.get(node.target, (f"custom-{target.slug}",))
 
         gpu_pools.append(
             QoveryGpuPoolSpec(
                 node_pool_name=f"gpu-{target.slug}-{idx}",
                 target_key=node.target,
-                gpu_vendor=target.vendor,
-                gpu_resource_key=gpu_resource,
-                cloud_instance_families=families,
+                gpu_vendor=catalogue_entry.gpu_vendor,
+                gpu_resource_key=catalogue_entry.gpu_resource_key,
+                cloud_instance_families=catalogue_entry.instance_families,
                 gpus_per_node=node.gpus_per_node,
                 total_gpus=total_node_gpus,
                 spot_enabled=spot_ok,
+                provenance=catalogue_entry.provenance,
             )
         )
 
-        image, tag, health_path, endpoints = _select_image(node.engine, target.vendor)
+        try:
+            rt_spec = resolve_serving_runtime(node.engine, target.vendor)
+        except ValueError as exc:
+            reason = str(exc).split(":", 1)[0]
+            raise QoveryRenderError(reason, str(exc)) from exc
+
         if workload_profile == "prefix_heavy" and node.engine == "vllm":
             warnings.append(
                 f"node {node.target}: workload_profile=prefix_heavy favours sglang RadixAttention over vllm"
@@ -304,7 +260,12 @@ def render_qovery_spec(
         else:
             role = "decode"
 
-        args: list[str] = ["--tensor-parallel-size", str(node.tp_degree), "--port", "8000"]
+        args: list[str] = [
+            "--tensor-parallel-size",
+            str(node.tp_degree),
+            "--port",
+            str(rt_spec.default_port),
+        ]
         if model_id:
             args = ["--model", model_id, *args]
         if kv_plan is not None:
@@ -312,14 +273,16 @@ def render_qovery_spec(
             if kv_plan.spec.kv_bits == 8:
                 args.extend(["--kv-cache-dtype", "fp8"])
 
-        cpu_per_gpu, mem_per_gpu = _host_resources_per_gpu(node.target)
+        cpu_per_gpu, mem_per_gpu = derive_host_resources_per_gpu(
+            node.target, machine=machine_override
+        )
         services.append(
             QoveryServiceSpec(
                 name=f"{env.name}-{role}-{idx}",
                 role=role,
                 node_pool="gpu",
-                image_name=image,
-                image_tag=tag,
+                image_name=rt_spec.image_for_vendor(target.vendor),
+                image_tag=rt_spec.pinned_tag,
                 arguments=tuple(args),
                 cpu_millicores=cpu_per_gpu * node.tp_degree,
                 memory_mb=mem_per_gpu * node.tp_degree,
@@ -327,11 +290,11 @@ def render_qovery_spec(
                 ephemeral_storage_gib=40,
                 min_running_instances=1,
                 max_running_instances=max_replicas,
-                health_check_path=health_path,
-                health_check_port=8000,
-                openai_endpoints=endpoints,
+                health_check_path=rt_spec.health_check_path,
+                health_check_port=rt_spec.default_port,
+                openai_endpoints=rt_spec.openai_endpoints,
                 env_aliases={"DATA_PLANE_ENDPOINT": f"{data_svc_name}.internal"},
-                autoscaling_signals=_KEDA_DEMAND_SIGNALS,
+                autoscaling_signals=KEDA_DEMAND_SIGNALS,
                 provenance=kv_plan.provenance if kv_plan is not None else "modelled",
             )
         )
@@ -340,8 +303,8 @@ def render_qovery_spec(
         QoveryJobSpec(
             name=f"{env.name}-dlt-sync",
             schedule_cron="0 */6 * * *",
-            image_name=_DATA_PLANE_IMAGE,
-            image_tag=_DATA_PLANE_TAG,
+            image_name=dp_runtime.image_name,
+            image_tag=dp_runtime.pinned_tag,
             vcpu_count=env.data_plane.vcpu_count,
             ram_gb=env.data_plane.ram_gb,
             nvme_gb=env.data_plane.nvme_gb,
@@ -362,7 +325,8 @@ def render_qovery_spec(
 
     return QoveryDeploymentSpec(
         project_name=env.name,
-        environment_name=f"{env.name}-prod",
+        environment_name=f"{env.name}-{environment_mode.value.lower()}",
+        environment_mode=environment_mode,
         cluster_name=env.cloud_tier.name,
         byok_required=is_byok,
         gpu_pools=tuple(gpu_pools),
