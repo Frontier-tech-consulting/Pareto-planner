@@ -6,15 +6,24 @@ platforms where the package cannot even be imported (macOS dev loop, GPU-less CI
 
 from __future__ import annotations
 
+import types
+
 import pytest
 
 from paretoplanner.standards import (
+    BACKEND_PREFERENCE,
     KERNEL_BACKENDS,
     KernelBackendStageMapping,
+    KernelBackendUnavailable,
     StageIntent,
     VendorStageMapping,
+    hardware_supports_backend,
+    host_platform_tag,
+    load_kernel_backend,
     missing_intents,
+    platform_supports_backend,
     probe_kernel_backend,
+    rank_backends_for_target,
     register_kernel_backends,
     stage_intent_of_symbol,
     stage_intents_of_symbol,
@@ -23,7 +32,13 @@ from paretoplanner.standards import (
 
 
 def test_declared_backends_have_unique_keys_and_importable_specs():
-    assert set(KERNEL_BACKENDS) == {"flashinfer", "flash-attn", "triton", "torch-sdpa"}
+    assert set(KERNEL_BACKENDS) == {
+        "flash-attn-4",
+        "flash-attn",
+        "flashinfer",
+        "triton",
+        "torch-sdpa",
+    }
     for key, spec in KERNEL_BACKENDS.items():
         assert spec.key == key
         assert spec.pip_package and spec.import_name
@@ -43,12 +58,14 @@ def test_inherited_symbol_names_match_the_real_libraries():
         is StageIntent.DECODE
     )
 
-    # FlashAttention: ragged prefill vs paged decode.
-    assert stage_intent_of_symbol("flash-attn", "flash_attn_varlen_func") is StageIntent.PREFILL
-    assert stage_intent_of_symbol("flash-attn", "flash_attn_with_kvcache") is StageIntent.DECODE
+    # FlashAttention: ragged prefill vs paged decode (module-qualified, as the repo declares them).
+    varlen = "flash_attn_interface.flash_attn_varlen_func"
+    with_kv = "flash_attn_interface.flash_attn_with_kvcache"
+    assert stage_intent_of_symbol("flash-attn", varlen) is StageIntent.PREFILL
+    assert stage_intent_of_symbol("flash-attn", with_kv) is StageIntent.DECODE
 
     # Torch SDPA: one stage-agnostic symbol, and no paged decode.
-    sdpa = "torch.nn.functional.scaled_dot_product_attention"
+    sdpa = "nn.functional.scaled_dot_product_attention"  # module-relative to torch
     assert stage_intents_of_symbol("torch-sdpa", sdpa) == frozenset(
         {StageIntent.PREFILL, StageIntent.DECODE}
     )
@@ -83,28 +100,53 @@ def test_mappings_satisfy_the_vendor_protocol_and_register_idempotently():
 
     first = register_kernel_backends()
     second = register_kernel_backends()  # idempotent, must not raise
-    assert first == second == ("flashinfer", "flash-attn", "triton", "torch-sdpa")
+    assert (
+        first
+        == second
+        == (
+            "flash-attn-4",
+            "flash-attn",
+            "flashinfer",
+            "triton",
+            "torch-sdpa",
+        )
+    )
     assert vendor_mapping("flashinfer").covered_intents() == frozenset(
         {StageIntent.PREFILL, StageIntent.DECODE}
     )
 
 
 def test_probe_degrades_cleanly_without_importing_and_names_the_platform():
-    # Injected finder: never matters whether the package is actually installed on this machine.
-    available = probe_kernel_backend("flashinfer", finder=lambda _name: object())
+    # Injected finder + explicit platform tag: the result never depends on this machine.
+    available = probe_kernel_backend(
+        "flashinfer", finder=lambda _name: object(), platform_tag="linux_x86_64"
+    )
     assert available.available is True
     assert available.reason == ""
 
-    absent = probe_kernel_backend("flashinfer", finder=lambda _name: None)
+    absent = probe_kernel_backend(
+        "flashinfer", finder=lambda _name: None, platform_tag="linux_x86_64"
+    )
     assert absent.available is False
     assert "requires a CUDA toolkit" in absent.reason
     assert "linux_x86_64" in absent.reason
 
+    # On macOS the platform gate fires before installation is even considered.
+    macos = probe_kernel_backend(
+        "flashinfer", finder=lambda _name: object(), platform_tag="macosx_arm64"
+    )
+    assert macos.available is False
+    assert "not macosx_arm64" in macos.reason
+
     # flash-attn publishes source-only: a wheel build compiles CUDA kernels.
-    source_only = probe_kernel_backend("flash-attn", finder=lambda _name: None)
+    source_only = probe_kernel_backend(
+        "flash-attn", finder=lambda _name: None, platform_tag="linux_x86_64"
+    )
     assert "source-only" in source_only.reason
 
-    cpu_only = probe_kernel_backend("torch-sdpa", finder=lambda _name: None)
+    cpu_only = probe_kernel_backend(
+        "torch-sdpa", finder=lambda _name: None, platform_tag="linux_x86_64"
+    )
     assert "requires a CUDA toolkit" not in cpu_only.reason
 
     with pytest.raises(KeyError, match="unknown kernel backend"):
@@ -116,3 +158,119 @@ def test_unknown_backend_and_symbol_fail_closed_with_candidates():
         stage_intent_of_symbol("nope", "x")
     with pytest.raises(KeyError, match="declared:"):
         stage_intent_of_symbol("flashinfer", "not_a_real_wrapper")
+
+
+def test_flash_attn_4_declares_cute_decode_and_blockscaled_capabilities():
+    fa4 = KERNEL_BACKENDS["flash-attn-4"]
+    # Blackwell-first CuTe-DSL kernels (arXiv:2603.05451): sm100/sm120 forward plus a
+    # dedicated decode kernel, with paged KV and block-scaled (FP4/FP8) operands.
+    assert fa4.min_compute_capability == (10, 0)
+    assert fa4.paged_kv_cache is True
+    assert fa4.block_scaled is True
+    assert (
+        stage_intent_of_symbol("flash-attn-4", "flash_attn.cute.flash_fwd_decode_sm100")
+        is StageIntent.DECODE
+    )
+    assert (
+        stage_intent_of_symbol("flash-attn-4", "flash_attn.cute.interface.flash_attn_func")
+        is StageIntent.PREFILL
+    )
+
+
+def test_backend_ranking_follows_the_hardware_envelope():
+    # Blackwell gets the newest kernel family first.
+    assert rank_backends_for_target("nvidia/blackwell-b200")[0] == "flash-attn-4"
+    # Hopper and Ada are below sm_100: FA-4 is excluded, not merely de-ranked.
+    assert "flash-attn-4" not in rank_backends_for_target("nvidia/hopper-h100-sxm")
+    assert "flash-attn-4" not in rank_backends_for_target("nvidia/ada-l4")
+    # ROCm and Apple silicon never see a CUDA kernel package.
+    assert rank_backends_for_target("amd/cdna4-mi355x") == ("triton", "torch-sdpa")
+    assert rank_backends_for_target("apple/a18-pro") == ("torch-sdpa",)
+    # A phone NPU hosts none of these: an empty ranking is a signal, not a failure.
+    assert rank_backends_for_target("qualcomm/snapdragon-8gen3-adreno-750") == ()
+    assert tuple(BACKEND_PREFERENCE)[0] == "flash-attn-4"
+
+
+def test_hardware_verdict_names_the_compute_capability_gap():
+    ok = hardware_supports_backend("flash-attn-4", "nvidia/blackwell-b200")
+    assert ok.compatible is True and ok.reason == ""
+
+    bad = hardware_supports_backend("flash-attn-4", "nvidia/ada-l4")
+    assert bad.compatible is False
+    assert "sm_100+" in bad.reason and "sm_89" in bad.reason
+
+    isa_mismatch = hardware_supports_backend("flashinfer", "apple/a18-pro")
+    assert isa_mismatch.compatible is False
+    assert "target is metal" in isa_mismatch.reason
+
+    with pytest.raises(KeyError, match="unknown kernel backend"):
+        hardware_supports_backend("nope", "nvidia/ada-l4")
+
+
+def test_platform_supports_backend_uses_published_wheels():
+    # flashinfer and triton publish no macOS wheels; flash-attn is source-only (compilable);
+    # torch publishes macOS wheels.
+    assert platform_supports_backend("flashinfer", platform_tag="macosx_arm64") is False
+    assert platform_supports_backend("triton", platform_tag="macosx_arm64") is False
+    assert platform_supports_backend("flash-attn", platform_tag="macosx_arm64") is True
+    assert platform_supports_backend("torch-sdpa", platform_tag="macosx_arm64") is True
+    assert platform_supports_backend("flashinfer", platform_tag="linux_x86_64") is True
+    assert host_platform_tag().startswith(("linux_", "darwin_", "macosx_"))
+
+
+def test_load_kernel_backend_gates_hardware_platform_and_install():
+    fake_module = types.ModuleType("flash_attn")
+
+    # Hardware gate first: a Blackwell-only kernel is refused for an L4 before any import attempt.
+    with pytest.raises(KernelBackendUnavailable) as hw:
+        load_kernel_backend(
+            "flash-attn-4",
+            target="nvidia/ada-l4",
+            finder=lambda _n: object(),
+            importer=lambda _n: fake_module,
+        )
+    assert hw.value.reason == "hardware_unsupported"
+
+    # Platform gate: flashinfer has no macOS wheel.
+    with pytest.raises(KernelBackendUnavailable) as plat:
+        load_kernel_backend(
+            "flashinfer",
+            finder=lambda _n: object(),
+            importer=lambda _n: fake_module,
+            platform_tag="macosx_arm64",
+        )
+    assert plat.value.reason == "platform_unsupported"
+
+    # Install gate: not present on this host.
+    with pytest.raises(KernelBackendUnavailable) as missing:
+        load_kernel_backend(
+            "flashinfer",
+            finder=lambda _n: None,
+            importer=lambda _n: fake_module,
+            platform_tag="linux_x86_64",
+        )
+    assert missing.value.reason == "not_installed"
+
+    # Import gate: present but broken (e.g. no CUDA driver at import time).
+    def _boom(_name: str):
+        raise ImportError("libcudart.so.12: cannot open shared object file")
+
+    with pytest.raises(KernelBackendUnavailable) as failed:
+        load_kernel_backend(
+            "flashinfer",
+            finder=lambda _n: object(),
+            importer=_boom,
+            platform_tag="linux_x86_64",
+        )
+    assert failed.value.reason == "import_failed"
+    assert "libcudart" in failed.value.detail
+
+    # Success path, on a Blackwell target for the FA-4 kernel.
+    loaded = load_kernel_backend(
+        "flash-attn-4",
+        target="nvidia/blackwell-b200",
+        finder=lambda _n: object(),
+        importer=lambda _n: fake_module,
+        platform_tag="linux_x86_64",
+    )
+    assert loaded is fake_module

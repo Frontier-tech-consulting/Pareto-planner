@@ -15,11 +15,19 @@ Current standards:
 from __future__ import annotations
 
 from paretoplanner.standards.kernel_backends import (
+    BACKEND_PREFERENCE,
     KERNEL_BACKENDS,
     KernelBackendAvailability,
     KernelBackendSpec,
     KernelBackendStageMapping,
+    KernelBackendUnavailable,
+    KernelHardwareVerdict,
+    hardware_supports_backend,
+    host_platform_tag,
+    load_kernel_backend,
+    platform_supports_backend,
     probe_kernel_backend,
+    rank_backends_for_target,
     register_kernel_backends,
     stage_intent_of_symbol,
     stage_intents_of_symbol,
@@ -43,10 +51,13 @@ from paretoplanner.standards.stage_intent import (
 )
 
 __all__ = [
+    "BACKEND_PREFERENCE",
     "KERNEL_BACKENDS",
     "KernelBackendAvailability",
     "KernelBackendSpec",
     "KernelBackendStageMapping",
+    "KernelBackendUnavailable",
+    "KernelHardwareVerdict",
     "STAGE_INTENT_SPEC",
     "STAGE_INTENT_STABILITY_POLICY",
     "STAGE_INTENT_STANDARD_ID",
@@ -57,8 +68,13 @@ __all__ = [
     "StageIntentSpec",
     "VendorStageMapping",
     "assert_vendor_coverage",
+    "hardware_supports_backend",
+    "host_platform_tag",
+    "load_kernel_backend",
     "missing_intents",
+    "platform_supports_backend",
     "probe_kernel_backend",
+    "rank_backends_for_target",
     "register_kernel_backends",
     "register_vendor_mapping",
     "stage_intent_of_symbol",

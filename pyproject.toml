@@ -67,6 +67,22 @@ kv-offload = [
     "lmcache>=0.5,<0.6",
     "nixl>=1.5,<2",
 ]
+# GPU attention-kernel backends (Spec 13 §8 / Spec 08 seam). Optional and CUDA-only: they are
+# gated at load time by ISA + compute capability (paretoplanner.standards.kernel_backends), so a
+# Blackwell-only kernel is never imported for an L4, a ROCm box, or a phone.
+#   flashinfer-python / flash-attn — paged prefill+decode kernels shared by vLLM, SGLang, MLC
+#   flash-attn-4                   — Blackwell-first CuTe-DSL kernels (arXiv:2603.05451)
+#   triton                         — Python-embedded GPU compiler (CUDA + ROCm)
+kernel-cuda = [
+    "flashinfer-python>=0.7,<0.8",
+    "flash-attn>=2.8,<3",
+]
+kernel-cuda-fa4 = [
+    "flash-attn-4>=4.0.0b42",
+]
+kernel-triton = [
+    "triton>=3.9,<4",
+]
 # Orchestrator & IaC deployment adapters (Spec 13 / Spec 08 seam). Optional:
 #   qovery     — official Qovery Python client SDK (Qovery/qovery-client-python)
 #   kubernetes — official Kubernetes Python client (typed V1Toleration / V1ObjectMeta / YAML)
