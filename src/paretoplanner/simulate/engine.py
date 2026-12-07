@@ -35,6 +35,7 @@ from paretoplanner.evidence import (
     estimate_capex_cost,
 )
 from paretoplanner.simulate.calibrate import calibrate_efficiencies
+from paretoplanner.simulate.efficiencies import stage_efficiencies
 from paretoplanner.simulate.partition import InfeasiblePartitionError, partition_prefill_decode
 from paretoplanner.simulate.quant import get_quant_format
 from paretoplanner.simulate.roofline import evaluate_roofline
@@ -155,6 +156,9 @@ def simulate(
                 arch=arch,
                 quant=quant,
             )
+            # Efficiencies come from the lowering seam (calibrated > plugin > backend basis), so the
+            # simulator never reads a vendor table or branches on an ISA itself.
+            eff = stage_efficiencies(target, backend, quant=quant, calibration=cal)
             res = evaluate_roofline(
                 target=target,
                 backend=backend,
@@ -165,8 +169,8 @@ def simulate(
                 batch=batch,
                 tp_degree=node.tp_degree,
                 arrival_rate_rps=workload.traffic.arrival_rate_rps,
-                prefill_efficiency=cal.prefill_efficiency,
-                decode_efficiency=cal.decode_efficiency,
+                prefill_efficiency=eff.prefill_efficiency,
+                decode_efficiency=eff.decode_efficiency,
             )
             if not res.feasible or res.decode_tok_s_per_device is None:
                 continue

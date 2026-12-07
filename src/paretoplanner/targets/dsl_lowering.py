@@ -152,7 +152,9 @@ class LoweredPlan(BaseModel):
 
 @runtime_checkable
 class LoweringPlugin(Protocol):
-    """Contract every lowering plugin satisfies (structural, so third parties need not subclass)."""
+    """Contract every lowering plugin satisfies
+    (structural, so third parties need not subclass).
+    """
 
     key: str
 
