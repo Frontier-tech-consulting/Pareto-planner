@@ -213,6 +213,9 @@ class BackendEfficiencyPlugin:
     """
 
     key = "backend-efficiency"
+    #: Declared explicitly so ``candidates_for`` never lists this fallback for a stage it refuses
+    #: (ETL, preprocess, postprocess). Without it the default ``(intent,)`` made it look like a candidate.
+    supported_intents: tuple[StageIntent, ...] = (StageIntent.PREFILL, StageIntent.DECODE)
 
     def supports(
         self,
@@ -612,6 +615,21 @@ class LoweringRegistry:
         """Plugin keys that declare ``intent`` and can actually price it."""
         return tuple(
             p.key
+            for p in self._ordered()
+            if not getattr(p, "probe_only", False)
+            and intent in getattr(p, "supported_intents", (intent,))
+        )
+
+    def plugins_for(self, intent: StageIntent) -> tuple[LoweringPlugin, ...]:
+        """Plugin *objects* that declare ``intent``, in resolution order.
+
+        The key list from :meth:`candidates_for` is what a miss reports; this accessor is for the
+        non-ISA seams (the data plane prices ``StageIntent.ETL``, which no ``(target, backend)`` pair
+        answers) that need the ordered plugin objects rather than the compatibility-checking
+        :meth:`resolve`.
+        """
+        return tuple(
+            p
             for p in self._ordered()
             if not getattr(p, "probe_only", False)
             and intent in getattr(p, "supported_intents", (intent,))

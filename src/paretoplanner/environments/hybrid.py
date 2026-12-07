@@ -51,6 +51,10 @@ class DataNode(BaseModel):
         throughput_mb_s: Sustained ETL payload throughput in MB/s (``> 0``).
         ram_transfer_gbps: Sustained GPU↔host-RAM link bandwidth in GB/s (``> 0``; default 25.0).
         nvme_transfer_gbps: Sustained NVMe read bandwidth in GB/s (``> 0``; default 3.5).
+        pipelines: The declared ETL pipelines this node runs
+            (:class:`paretoplanner.dataplane.spec.PipelineSpec`). This is where "which corpus, from
+            where, in which format" lives, so a different model or post-training benchmark is a
+            declaration change rather than a code change.
         provenance: Trust tier of the hardware/throughput figures (default ``"modelled"``).
     """
 
@@ -63,7 +67,46 @@ class DataNode(BaseModel):
     throughput_mb_s: float = Field(gt=0.0)
     ram_transfer_gbps: float = Field(default=25.0, gt=0.0)
     nvme_transfer_gbps: float = Field(default=3.5, gt=0.0)
+    pipelines: tuple[Any, ...] = ()
     provenance: Provenance = "modelled"
+
+    @model_validator(mode="after")
+    def _validate_pipelines(self) -> DataNode:
+        """Coerce each declaration to a ``PipelineSpec`` and reject duplicate destination tables.
+
+        The coercion is a *local* import so ``environments`` does not depend on the data-plane package
+        at module load: a bare install prices the ETL stage from this node alone.
+        """
+        from paretoplanner.dataplane.spec import PipelineSpec
+
+        coerced = tuple(
+            PipelineSpec.model_validate(spec) if isinstance(spec, dict) else spec
+            for spec in self.pipelines
+        )
+        for spec in coerced:
+            if not isinstance(spec, PipelineSpec):
+                raise ValueError(
+                    f"invalid_pipeline_declaration: expected a pipeline mapping, got {type(spec).__name__}"
+                )
+        tables = [spec.table_name for spec in coerced]
+        duplicates = sorted({name for name in tables if tables.count(name) > 1})
+        if duplicates:
+            raise ValueError(
+                f"duplicate_pipeline_table: several pipelines write {duplicates}; "
+                "declare one table per pipeline"
+            )
+        self.pipelines = coerced
+        return self
+
+    def pipeline_specs(self) -> tuple[Any, ...]:
+        """The declared pipelines, as :class:`~paretoplanner.dataplane.spec.PipelineSpec` objects."""
+        return tuple(self.pipelines)
+
+    def describe_pipelines(self) -> tuple[str, ...]:
+        """One audit string per declared pipeline, or empty when the node declares none."""
+        return tuple(
+            spec.describe() if hasattr(spec, "describe") else repr(spec) for spec in self.pipelines
+        )
 
     def kv_tiers(self) -> tuple[tuple[str, float, float], ...]:
         """Return ``(tier_name, capacity_gb, transfer_gbps)`` tuples for :func:`plan_kv`."""
@@ -71,6 +114,31 @@ class DataNode(BaseModel):
             ("host-ram", self.ram_gb, self.ram_transfer_gbps),
             ("nvme", self.nvme_gb, self.nvme_transfer_gbps),
         )
+
+    def etl_lowered_plan(self, *, run: Any | None = None) -> Any:
+        """Price this node's ``StageIntent.ETL`` (S2.3 step 6).
+
+        The ETL stage is not lowered through the ISA registry — no GPU capability answers "how fast can
+        this host ingest a corpus" — so it resolves through
+        :data:`paretoplanner.dataplane.lowering.DATA_PLANE_REGISTRY`, which returns the same
+        :class:`~paretoplanner.targets.dsl_lowering.LoweredPlan` type the kernel seams produce.
+
+        Args:
+            run: An optional measured
+                :class:`~paretoplanner.dataplane.run.EtlRun`. Supplying one prices the plan from the
+                measurement (``provenance="measured"``, real ``eff_bw``/``eff_flops``); omitting it
+                labels the plan ``modelled`` and assumes the declared throughput is achieved.
+
+        Returns:
+            A :class:`LoweredPlan` for ``StageIntent.ETL``.
+
+        Raises:
+            LoweringMissError: When the node declares no sustained throughput, so no data-plane plugin
+                can price it.
+        """
+        from paretoplanner.dataplane.lowering import etl_lowered_plan
+
+        return etl_lowered_plan(self, run=run)
 
 
 class WanLink(BaseModel):

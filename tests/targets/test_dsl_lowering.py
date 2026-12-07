@@ -247,8 +247,11 @@ def test_miss_errors_name_the_reason_and_the_candidates():
     with pytest.raises(LoweringMissError) as miss:
         resolve_lowering(L4, VLLM, StageIntent.ETL, registry=registry)
     assert miss.value.reason == "no_lowering_plugin"
-    assert miss.value.candidates == ("backend-efficiency",)
-    assert "candidates for etl" in str(miss.value)
+    # ``BackendEfficiencyPlugin`` declares only prefill/decode, so it is not offered as an ETL
+    # candidate: a candidate list that names a plugin which would refuse the stage is a lie. ETL is
+    # priced by the data plane instead (``paretoplanner.dataplane.lowering``).
+    assert miss.value.candidates == ()
+    assert "candidates for etl" not in str(miss.value)
 
 
 def test_plugin_honours_the_lowering_plugin_protocol():

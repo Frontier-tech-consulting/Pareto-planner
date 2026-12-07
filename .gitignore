@@ -22,3 +22,7 @@ results/
 ../quickscale-presentation-preparation/**
 # Build artifacts from local `uv build`
 dist/
+
+# Local DuckDB databases written by data-plane probes and tests (never data, always scratch)
+*.duckdb
+*.duckdb.wal

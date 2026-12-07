@@ -140,6 +140,13 @@ LIVE_GATES: dict[str, LiveGate] = {
             cost_per_run_usd=0.50,
         ),
         LiveGate(
+            name="bigquery",
+            env_var="PARETO_BIGQUERY_TESTS",
+            touches="Google BigQuery (one SELECT job against the configured project; bytes scanned)",
+            requires=("google.cloud.bigquery",),
+            cost_per_run_usd=0.02,
+        ),
+        LiveGate(
             name="amd-ssh",
             env_var="PARETO_AMD_SSH",
             touches="An AMD ROCm host reached over SSH",

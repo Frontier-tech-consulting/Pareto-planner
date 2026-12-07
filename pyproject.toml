@@ -93,6 +93,22 @@ deploy = [
     "qovery>=1.0.3",
     "kubernetes>=30.0",
 ]
+# Data-plane (``StageIntent.ETL``) framework adapters (Spec 13 §8 seam, S2.3 step 6). Optional: a bare
+# install prices the ETL stage from the ``DataNode`` declaration and reports ``available() == False`` for
+# every adapter instead of failing. Verified against, and pinned to the APIs this package was developed
+# against (2026-12):
+#   dlt[duckdb,parquet] 1.33.0 — pipeline/run/LoadInfo.jobs[].file_size; parquet needs the parquet extra
+#   dagster             1.13.32 — @dg.asset + dg.materialize; metadata read back per node
+#   google-cloud-bigquery 3.47.1 — query_and_wait (used instead of query().result(), which can block
+#                                 indefinitely when a jobs.getQueryResults response is lost)
+#   duckdb              2.x     — the no-framework baseline (read_parquet / COPY ... TO)
+data = [
+    "dlt[duckdb,parquet]>=1.32,<1.34",
+    "dagster>=1.12,<2",
+    "google-cloud-bigquery>=3.47,<4",
+    "db-dtypes>=1.4",
+    "pyarrow>=14",
+]
 
 [project.scripts]
 paretoplanner = "paretoplanner.planner.cli:main"

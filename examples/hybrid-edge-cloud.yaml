@@ -56,6 +56,25 @@ data_plane:
   ram_transfer_gbps: 25.0
   nvme_transfer_gbps: 3.5
   provenance: modelled
+  # Declared corpora this node produces (StageIntent.ETL, S2.3 step 6). Changing model, benchmark or
+  # post-training set is a change here, not a code change. Engines: dlt | dagster | duckdb | bigquery.
+  pipelines:
+    - engine: dlt
+      source_kind: filesystem
+      source_ref: gs://pareto-corpus/benchmark-512/*.parquet
+      sink_kind: duckdb
+      sink_ref: /var/lib/pareto/benchmark.duckdb
+      table_name: benchmark_512
+      write_disposition: replace
+      provenance: modelled
+    - engine: dlt
+      source_kind: iterable
+      sink_kind: filesystem
+      sink_ref: gs://pareto-lake/eval
+      table_name: eval_512
+      file_format: parquet
+      write_disposition: append
+      provenance: modelled
 
 wan_link:
   wan_rtt_ms: 42.0
