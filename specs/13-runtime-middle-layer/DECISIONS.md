@@ -253,3 +253,51 @@ the `safety_margin` guard, `plan_kv` provenance, and the input validation.
 **Alternatives rejected.** Reusing `TierBreakEven` for the handoff and merely renaming fields (it still
 carries block-shaped capacity fields that do not apply to a WAN hop); leaving `plan_kv` provenance as an
 owner-side convention (the repository rule is "measured or labelled", so it must be a parameter).
+
+## 2026-12-07 — S2.3 seam landed (steps 1–7): a published standard, distribution-based detection, verification instead of assertion
+
+**Decision.** The lowering seam is three modules with one contract: `standards/stage_intent.py` (the
+published `paretoplanner.stage-intent` v1.0.0 vocabulary), `standards/kernel_backends.py` (vendor stage APIs
+and their hardware envelopes) and `targets/dsl_lowering.py` (`LoweringRegistry` → `LoweredPlan`), consumed by
+`simulate/efficiencies.py`, which nothing in `simulate/` may bypass.
+
+**The standard is published, not internal.** Five stages (`prefill`, `decode`, `preprocess`, `postprocess`,
+`etl`) with a checked-in machine-readable artifact (`stage-intent.v1.json`) that a contract test compares
+against the code. Additive-only: a sixth stage is a v1.x addition, never a rename.
+
+**Rationale.** No installed library names all five stages. vLLM and FlashAttention cover prefill/decode,
+Qualcomm AI Hub Workbench covers preprocess/postprocess, and ETL belongs to the data plane. The alternative
+was a private enum with five adapter tables and no way for a vendor to meet us halfway; a published artifact
+lets a plugin author read the vocabulary without depending on our package.
+
+**Backends are identified by distribution, not import name.** `flash-attn` and `flash-attn-4` both import as
+`flash_attn`; `importlib.metadata` answers which wheels are installed, `find_spec` answers whether a
+submodule exists, and hardware gating follows the compute-capability envelope (FA-4 refuses below sm_100
+before any import). An installed wheel that does not expose the symbol still cannot report
+`technique_verified`.
+
+**Verification, not assertion.** A plugin reports `technique_verified=True` only after the package imports
+and the symbol binds to a real callable; otherwise the plan says unverified and names it in `notes`.
+`supports()` is total — a missing wheel returns `False` rather than raising — so absence falls through to
+`BackendEfficiencyPlugin` instead of failing a plan. A kernel DSL that prices no stage (Triton) is
+`probe_only`. `resolve()` raises `LoweringMissError` with the reason and the candidate list; there is no
+default efficiency.
+
+**Precedence is `calibrated` > plugin > backend basis.** A plugin may only *name* the technique whose bound it
+reports; only `simulate/calibrate.py` (≥3 real rows) moves the dial. A miss now propagates instead of
+silently becoming the backend default.
+
+**Evidence.** 409 passed, 24 skipped; `ruff` clean; G-honesty and spec-index pass. Byte-identity after the
+refactor proven against `origin/main` (`43e04ccb0a6bcccd`, `fc18d020305d73cf`). Live validation:
+FlashAttention-3 on Modal H100 (sm_90, capability `[9,0]`, `flash_attn` 2.8.3.post2, dense prefill, varlen,
+paged decode and `bert_padding` unpad/pad round-trip exact) and FlashInfer 0.7.3 on a Qovery L4 pod
+(capability `[8,9]`, `BatchPrefillWithPagedKVCacheWrapper` bound); FlashAttention-4 correctly refused on sm_89.
+
+**Alternatives rejected.** *An internal `Stage` enum with vendor adapters* (unpublishable, and every vendor
+adds a table). *Detecting packages by import name* (silently mis-attributes FA-4 to an FA-2 install).
+*Trusting a configured backend string as proof of execution* (this is exactly the FA-3/Ampere confusion fixed
+in `5e3db7e`). *Letting a plugin raise on missing hardware* (turns a clean fall-through into a failed plan).
+*Defaulting a missed stage to the backend basis inside the plugin* (hides the miss from calibration).
+
+**Still open in this ticket.** Step 6 `DataNode.etl_lowered_plan()` waits on a `StageIntent.ETL` plugin and is
+deferred behind #31 (data-plane timing tier); the ETF path should land with the measurement that prices it.

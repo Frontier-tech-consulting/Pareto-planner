@@ -397,6 +397,18 @@ strategy registers a `LoweringPlugin` keyed by `(ISATarget, RuntimeBackend)`. `s
 branches on `if target == "cuda"`; it calls `LoweringRegistry.resolve(target, backend, intent)` and
 consumes the returned `LoweredPlan`.
 
+The five stage names are **published, not internal**: `paretoplanner.stage-intent` v1.0.0 (artifact
+[`stage-intent.v1.json`](stage-intent.v1.json), additive-only). No installed library names all five stages —
+vLLM and FlashAttention cover `prefill`/`decode`, Qualcomm Workbench covers `preprocess`/`postprocess`, the
+data plane covers `etl` — so one published vocabulary is cheaper than five vendor enums to reconcile. Vendor
+semantics stay inside plugins: `standards/kernel_backends.py` maps each vendor's stage API (FlashInfer,
+FlashAttention 2/3/4, Torch SDPA) onto the standard and declares which stages it actually serves.
+
+Backend availability is discovered by **distribution**, never by import name: `flash-attn` and
+`flash-attn-4` both import as `flash_attn`, so `importlib.metadata` answers *which wheels are installed*
+and `find_spec` answers *whether a submodule exists*. A wheel that is installed but does not expose the
+symbol still cannot report `technique_verified`.
+
 - **L0 tile programming (Triton / CUDA / ROCm / Metal / NPU):** FlashAttention and GEMM tiling plugins
   lower `prefill`/`decode` into a `LoweredPlan` carrying:
   `eff_flops` and `eff_bw` (the roofline dials), `tile_bytes` (the SRAM/tile ceiling, read from the
@@ -409,6 +421,10 @@ consumes the returned `LoweredPlan`.
   the package and binding the symbol. An unverified symbol is reported as such in `notes`, and a
   plugin that prices no stage (a kernel DSL such as Triton) is registered `probe_only`, reachable
   through `LoweringRegistry.probe(...)` rather than posing as a stage implementation.
+- **Efficiency precedence (S2.3, `simulate/efficiencies.py`):** `calibrated` (≥3 real rows through
+  `simulate/calibrate.py`) > plugin basis > backend basis. A plugin may only *name* the technique whose
+  bound it reports; it never manufactures uplift. A lowering miss raises `LoweringMissError` rather than
+  falling back to a default efficiency, so an unpriceable stage is a named failure, not a quiet zero.
 - **Kernel fusion (L0→L1):** fused-operator plugins (RoPE + KV-quant + PagedAttention write; RMSNorm +
   QKV projection) collapse memory round-trips inside the `LoweredPlan` **without touching the roofline
   equations** — the fusion shows up as a changed efficiency, not a special case.
@@ -622,6 +638,45 @@ def handoff_break_even(
     """
 ```
 
+### (a) The S2.3 seam — published vocabulary and the lowering contract
+
+```python
+# standards/stage_intent.py — published cross-vendor vocabulary (v1.0.0, additive-only)
+StageIntent = Literal["prefill", "decode", "preprocess", "postprocess", "etl"]
+
+
+# targets/dsl_lowering.py
+@dataclass(frozen=True)
+class LoweredPlan:
+    intent: StageIntent
+    eff_flops: float
+    eff_bw: float
+    tile_bytes: int | None            # from the target's smem_kb, never a constant
+    arithmetic_intensity: float | None  # None when the plugin cannot state it
+    technique: str | None             # the bound technique, e.g. 'flash_attention_3'
+    technique_verified: bool          # True only after importing and binding a real symbol
+    kernel_backend: str | None
+    kernel_generation: str | None     # 'fa2' | 'fa3' | 'fa4'
+
+
+class LoweringRegistry:
+    def register(self, plugin: LoweringPlugin) -> None: ...
+    def resolve(
+        self, target: ISATarget, backend: RuntimeBackend, intent: StageIntent
+    ) -> LoweredPlan: ...
+    def probe(self, target: ISATarget, backend: RuntimeBackend) -> ProbeReport: ...
+
+
+# simulate/efficiencies.py — calibrated > plugin > backend basis
+def stage_efficiencies(plan: LoweredPlan) -> dict[StageIntent, float]: ...
+```
+
+`resolve` raises `LoweringMissError` naming the miss reason and the candidate plugins it considered; it
+never returns a default. A kernel DSL that serves no stage (Triton) is registered `probe_only` and is
+reachable through `probe(...)` only. `supports()` is total — a plugin whose wheel or hardware is absent
+returns `False` rather than raising — so an uninstalled backend falls through to
+`BackendEfficiencyPlugin` instead of failing the plan.
+
 ## 10. Data contracts
 
 - **Units in names.** Every numeric field carries its unit: `_ms`, `_gb`, `_blocks`, `_gbps`,
@@ -643,6 +698,12 @@ def handoff_break_even(
 | **G-kv-break-even** | A tier with `transfer_ms * safety_margin >= prefill_saved_ms` returns `worth_spilling is False` and `reason == "not_worth_spilling"`; a fast tier flips to `worth_spilling`; the flip is asserted by changing only `transfer_gbps` |
 | **G-kv-units** | 100 % of numeric fields carry unit suffixes; `uv run pytest -q` green (incl. `tests/test_runtime.py`, `tests/test_hybrid_env.py`); `uv run ruff check src tests tools` clean |
 | **G-kv-handoff** | Cross-model handoff: mismatched geometry or `kv_bits` returns `reason == "incompatible_kv_geometry"`; a matching pair with a slow WAN returns `not_worth_spilling`; a fast WAN returns `worth_spilling`; the verdict changes only by varying `wan_transfer_gbps` or `server_prefill_tok_s` |
+| **G-lower-standard** | `Spec 13 §9 (a)` vocabulary is published: `tests/standards/test_stage_intent_standard.py` pins the five members and their order, asserts the checked-in `stage-intent.v1.json` matches the code, and fails closed on an unpublished intent |
+| **G-lower-open** | Adding a plugin requires **no edit inside `simulate/`**: a fake-chip plugin registers, the run succeeds, and the simulation output is byte-identical (`test_registering_a_plugin_needs_no_edit_to_simulate`) |
+| **G-lower-miss** | An unsupported `(target, backend, intent)` raises `LoweringMissError` naming the reason and the candidates; `tile_bytes` derives from the target's `smem_kb` and an out-of-range efficiency is rejected (`test_miss_errors_name_the_reason_and_the_candidates`, `test_lowered_plan_carries_the_tile_ceiling_and_optional_intensity`) |
+| **G-lower-verify** | `technique_verified` is `True` only after the package imports and the symbol binds; an unverified symbol is reported as unverified, and FlashAttention-4 refuses on hardware below its envelope before any import (`test_technique_is_verified_or_reported_as_unverified`, `test_hardware_envelope_gates_flash_attention_4_before_any_import`) |
+| **G-lower-distribution** | Kernel packages are identified by distribution, not import name: a `flash-attn` install does not satisfy `flash-attn-4`, and hardware rank follows the compute-capability envelope (`test_flash_attn_4_is_not_satisfied_by_a_flash_attn_install`, `test_backend_ranking_follows_the_hardware_envelope`) |
+| **G-lower-precedence** | `stage_efficiencies` resolves `calibrated` > plugin > backend basis and a miss propagates instead of defaulting; a plugin never reports uplift it did not measure (`tests/simulate/test_simulate_efficiencies.py`) |
 
 ## 12. Consumers
 
