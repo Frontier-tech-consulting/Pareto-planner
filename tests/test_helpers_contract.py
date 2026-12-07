@@ -169,3 +169,39 @@ def test_live_gate_open_when_enabled_and_dependency_present(monkeypatch: pytest.
     monkeypatch.setenv("PARETO_PROBE_TESTS", "1")
     # host-probe declares no package requirement, so setting the variable is sufficient.
     assert LIVE_GATES["host-probe"].is_open() is True
+
+
+# --- layout ----------------------------------------------------------------------------------
+
+
+def test_tests_mirror_the_source_modules():
+    """Phase 2 of #31: every test directory corresponds to a module under ``src/paretoplanner/``.
+
+    ``integration/`` and ``tools/`` are the two deliberate exceptions: the first holds cross-module
+    scenarios, the second covers the scripts in ``tools/`` rather than a library module.
+    """
+    src_root = REPO_ROOT / "src" / "paretoplanner"
+    src_modules = {
+        p.name for p in src_root.iterdir() if p.is_dir() and not p.name.startswith(("_", "."))
+    }
+    allowed_extras = {"integration", "tools"}
+
+    suite_dirs = {
+        p.name
+        for p in TESTS_DIR.iterdir()
+        if p.is_dir() and not p.name.startswith(("_", ".")) and p.name != "__pycache__"
+    }
+    unknown = suite_dirs - src_modules - allowed_extras
+    assert unknown == set(), f"test directories with no source module: {sorted(unknown)}"
+
+    # Every mirrored directory must carry its own package marker so imports stay unambiguous.
+    for name in suite_dirs:
+        assert (TESTS_DIR / name / "__init__.py").is_file(), f"tests/{name} needs __init__.py"
+
+
+def test_no_test_module_is_left_unfiled_at_the_top_level():
+    """A new test belongs in a module directory, not loose in ``tests/``."""
+    loose = sorted(
+        p.name for p in TESTS_DIR.glob("test_*.py") if p.name != "test_helpers_contract.py"
+    )
+    assert loose == [], f"move these into tests/<module>/: {loose}"
