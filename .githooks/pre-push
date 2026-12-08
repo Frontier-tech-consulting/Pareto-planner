@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Pre-push gate: protected branches are refused, and every commit must name an open ticket.
+#
+# Why a client-side hook: this repository is private on a plan without branch protection, so GitHub returns
+# `403 Upgrade to GitHub Pro` for both `branches/main/protection` and `rulesets`. There is no server-side
+# rule to rely on, so the rule lives here and in CI (`.github/workflows/ci.yml`) — the hook is the fast
+# feedback, CI is the backstop that also covers clones which never installed it.
+#
+# Install once per clone:   ./tools/install_git_hooks.sh
+# Skip the test run:        PARETO_HOOK_SKIP_TESTS=1 git push
+# Skip everything (never):  PARETO_HOOK_BYPASS=1 git push origin <branch>
+#
+# Exit 1 refuses the push. Nothing here is advisory.
+
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+# --- 0. an explicit, loud bypass for the one case that needs it (a broken hook) -------------------
+if [[ "${PARETO_HOOK_BYPASS:-0}" == "1" ]]; then
+  echo "WARNING: PARETO_HOOK_BYPASS=1 — pre-push checks skipped. This must be recorded on a ticket." >&2
+  exit 0
+fi
+
+remote="${1:-origin}"
+zero_sha="0000000000000000000000000000000000000000"
+failed=0
+
+# --- 1. refuse protected destinations ------------------------------------------------------------
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [[ -z "${local_ref:-}" ]] && continue
+  # A branch deletion (local_sha all zeros) is not a code push.
+  [[ "$local_sha" == "$zero_sha" ]] && continue
+
+  case "$remote_ref" in
+    refs/heads/main|refs/heads/master|refs/heads/release/*)
+      cat >&2 <<EOF
+refused: pushing to ${remote_ref#refs/heads/} is not allowed.
+
+  This repository cannot use GitHub branch protection (private repo, no Pro plan — the API returns
+  403 for both protection and rulesets), so the rule is enforced here. Work on a branch and open a PR:
+
+      git checkout -b feat/<slice>-<topic>
+      git commit -m "feat(scope): what changed" -m "Refs: #<ticket>"
+      git push -u ${remote} HEAD
+
+  Emergency override, to be recorded on a ticket: PARETO_HOOK_BYPASS=1 git push ${remote} <branch>
+EOF
+      failed=1
+      continue
+      ;;
+  esac
+
+  # --- 2. every commit in the pushed range must name an open ticket ----------------------------
+  # Base the range on what the remote already has for this branch; for a new branch, on origin/main.
+  if [[ "$remote_sha" != "$zero_sha" ]]; then
+    base="$remote_sha"
+  elif git rev-parse --verify -q origin/main >/dev/null; then
+    base="$(git merge-base origin/main "$local_sha" 2>/dev/null || echo origin/main)"
+  else
+    base="$(git rev-list --max-parents=0 "$local_sha" | tail -1)"
+  fi
+
+  echo "pre-push: checking ${remote_ref#refs/heads/} (${base:0:12}..${local_sha:0:12})"
+  if ! python3 tools/check_commit_tickets.py --base "$base" --head "$local_sha" --allow-empty; then
+    cat >&2 <<'EOF'
+
+refused: a commit in this push does not name an open ticket, or its subject is not conventional.
+
+  Fix the message (the commit already exists, so amend or rebase):
+
+      git commit --amend -m "fix(scope): what changed" -m "Refs: #<ticket>"
+
+  A *closed* ticket is refused too: shipping to a finished ticket means the work has no owner.
+EOF
+    failed=1
+  fi
+done
+
+if [[ "$failed" -ne 0 ]]; then
+  exit 1
+fi
+
+# --- 3. fast gates: lint always, tests unless explicitly skipped ---------------------------------
+echo "pre-push: ruff"
+if ! uv run --quiet ruff check src tests tools; then
+  echo "refused: ruff reported findings above." >&2
+  exit 1
+fi
+
+if [[ "${PARETO_HOOK_SKIP_TESTS:-0}" == "1" ]]; then
+  echo "pre-push: WARNING — tests skipped (PARETO_HOOK_SKIP_TESTS=1); CI must still pass before merge" >&2
+else
+  echo "pre-push: pytest (PARETO_HOOK_SKIP_TESTS=1 skips this)"
+  if ! uv run --quiet pytest -q; then
+    echo "refused: the test suite fails. Fix it, or PARETO_HOOK_SKIP_TESTS=1 to defer to CI." >&2
+    exit 1
+  fi
+fi
+
+echo "pre-push: ok"

@@ -16,6 +16,39 @@ env:
   PYTHONUNBUFFERED: "1"
 
 jobs:
+  # Process enforcement. This repository cannot use GitHub branch protection (private repo, no Pro plan:
+  # the API answers 403 for both `branches/main/protection` and `rulesets`), so the rule is checked here.
+  #
+  #   * on a pull_request: every commit must be conventional and name an OPEN ticket
+  #   * on a push to main:   the head must be a PR merge commit, i.e. no direct commits
+  process:
+    name: Process (ticket per commit, PR-only main)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # the checker needs the range, not one commit
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - name: Refuse direct commits to main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          subject="$(git log -1 --pretty=%s)"
+          if [[ "$subject" != Merge\ pull\ request\ \#* ]]; then
+            echo "::error::main only accepts PR merges. Got: $subject"
+            echo "Open a branch and a pull request instead: see CONTRIBUTING.md."
+            exit 1
+          fi
+      - name: Every commit names an open ticket
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          uv sync --extra dev
+          uv run python tools/check_commit_tickets.py --base "origin/${{ github.base_ref }}" --head HEAD
+
   # One fast job for every static gate: the spec ladder, provenance, and lint.
   # They share one sync, so the PR has one place that says "the invariants hold".
   static:
