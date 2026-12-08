@@ -142,7 +142,7 @@ def test_the_report_renders_one_line_per_violation(repo: pathlib.Path):
 
 
 def test_an_empty_range_is_reported_as_an_error(repo: pathlib.Path):
-    from tools.check_commit_tickets import GitError
+    from tools.check_commit_tickets import EmptyRangeError as GitError
 
     with pytest.raises(GitError, match="empty range"):
         commits_in_range("HEAD", "HEAD", cwd=repo)
@@ -188,6 +188,19 @@ def test_cli_json_output_is_machine_readable(repo: pathlib.Path, tmp_path: pathl
 def test_cli_tolerates_an_empty_range_only_when_asked(repo: pathlib.Path):
     assert main(["--base", "HEAD", "--head", "HEAD", "--allow-empty", "--repo", str(repo)]) == 0
     assert main(["--base", "HEAD", "--head", "HEAD", "--repo", str(repo)]) == 2
+
+
+def test_allow_empty_does_not_excuse_a_bad_ref(repo: pathlib.Path):
+    """The blocker: ``--allow-empty`` used to swallow every git error, so a bad base passed silently."""
+    assert main(["--base", "no-such-ref", "--head", "HEAD", "--allow-empty", "--repo", str(repo)]) == 2
+
+
+def test_an_empty_range_raises_its_own_type(repo: pathlib.Path):
+    """``--allow-empty`` excuses exactly one condition; the type is what encodes that."""
+    from tools.check_commit_tickets import EmptyRangeError
+
+    with pytest.raises(EmptyRangeError):
+        commits_in_range("HEAD", "HEAD", cwd=repo)
 
 
 def test_load_tickets_normalises_states(tmp_path: pathlib.Path):

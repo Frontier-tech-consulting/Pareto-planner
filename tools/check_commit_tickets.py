@@ -170,7 +170,11 @@ class Report:
 
 
 class GitError(RuntimeError):
-    """Raised when git cannot answer (missing ref, not a repository)."""
+    """Raised when git cannot answer (missing ref, not a repository, corrupt object)."""
+
+
+class EmptyRangeError(GitError):
+    """Raised when ``base..head`` contains no commits — the *only* condition ``--allow-empty`` excuses."""
 
 
 def _git(*args: str, cwd: Path | None = None) -> str:
@@ -207,7 +211,7 @@ def commits_in_range(base: str, head: str, *, cwd: Path | None = None) -> list[C
             )
         )
     if not commits:
-        raise GitError(f"empty range {base}..{head}: nothing to check")
+        raise EmptyRangeError(f"empty range {base}..{head}: nothing to check")
     return commits
 
 
@@ -328,10 +332,14 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         commits = commits_in_range(base, args.head, cwd=args.repo)
-    except GitError as exc:
+    except EmptyRangeError as exc:
         if args.allow_empty:
             print(f"nothing to check ({exc})")
             return 0
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except GitError as exc:
+        # A bad ref, a missing object or a corrupt repository must never be waved through.
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
