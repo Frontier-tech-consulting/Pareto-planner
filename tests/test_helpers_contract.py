@@ -235,3 +235,42 @@ def test_every_live_gate_requires_entry_resolves_without_raising():
     for gate in LIVE_GATES.values():
         for name in gate.requires:
             assert module_available(name) in (True, False)
+
+
+def test_only_the_gate_registry_reads_gate_environment_variables():
+    """#31 phase 3: a live gate is opened in exactly one place.
+
+    Inline ``os.environ.get("PARETO_...")`` checks used to be spread across six modules, each with its own
+    reason string and no cost declaration — so "what does this run touch and what does it cost?" could not be
+    answered from one file. The registry is now the only reader; this test keeps it that way.
+    """
+    import pathlib
+    import re
+
+    root = pathlib.Path(__file__).resolve().parents[1] / "tests"
+    registry = root / "_helpers" / "live.py"
+    # A gate is a *toggle*: either a ``*_TESTS`` variable, or any comparison against "1". Other
+    # ``PARETO_*`` variables are configuration (a GPU name, an endpoint URL) and may be read directly.
+    toggle = re.compile(r"environ(?:\.get)?[\(\[]\s*[\"'](PARETO_[A-Z0-9_]+_TESTS)[\"']")
+    compared = re.compile(
+        r"environ(?:\.get)?[\(\[]\s*[\"'](PARETO_[A-Z0-9_]+)[\"'][^)]*\)\s*(?:!=|==)\s*[\"']1[\"']"
+    )
+    offenders = []
+    for path in root.rglob("*.py"):
+        if path == registry:
+            continue
+        # Scan code, not prose: module docstrings legitimately name the variable in usage examples.
+        import ast as _ast
+
+        module = _ast.parse(path.read_text())
+        for node in _ast.walk(module):
+            if isinstance(node, _ast.Constant) and isinstance(node.value, str):
+                node.value = ""
+        text = _ast.unparse(module)
+        for matcher in (toggle, compared):
+            for match in matcher.finditer(text):
+                offenders.append(f"{path.relative_to(root)}: {match.group(1)}")
+    assert not offenders, (
+        "gate environment variables must be read only through tests/_helpers/live.py: "
+        + ", ".join(sorted(offenders))
+    )

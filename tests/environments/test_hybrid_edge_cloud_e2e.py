@@ -21,7 +21,6 @@ planned spend would exceed ``MODAL_BUDGET_USD`` ($2.00). Run the generated table
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 
 import pytest
@@ -40,6 +39,7 @@ from paretoplanner.runtime import (
 from paretoplanner.simulate import MODEL_ARCH_PRESETS, evaluate_roofline, get_quant_format
 from paretoplanner.targets import QuantId, get, get_backend
 from paretoplanner.workload import ModelArchSpec
+from tests._helpers import live_gate
 
 PROMPT_TOKENS = 512
 OUTPUT_TOKENS = 128
@@ -414,10 +414,7 @@ def test_modal_budget_guard_keeps_the_live_plan_under_two_dollars():
     assert estimated_cost_usd("H100", 3600) > MODAL_BUDGET_USD
 
 
-@pytest.mark.skipif(
-    os.environ.get("PARETO_MODAL_TESTS") != "1",
-    reason="opt-in: set PARETO_MODAL_TESTS=1 to spend Modal budget (guarded < $2)",
-)
+@live_gate("modal-l4")
 def test_modal_live_probe_is_budget_guarded():
     """Runs the existing L4 fused-vs-eager probe once, after checking the budget."""
     pytest.importorskip("modal")

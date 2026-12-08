@@ -141,6 +141,13 @@ LIVE_GATES: dict[str, LiveGate] = {
             cost_per_run_usd=0.50,
         ),
         LiveGate(
+            name="litert-lm-device",
+            env_var="PARETO_LITERT_TESTS",
+            touches="A local .litertlm bundle through the LiteRT-LM engine (on-device LLM)",
+            requires=("litert_lm",),
+            cost_per_run_usd=0.0,
+        ),
+        LiveGate(
             name="vllm-endpoint",
             env_var="PARETO_VLLM_TESTS",
             touches="A deployed vLLM endpoint over HTTPS (/metrics cache_config_info, streaming)",

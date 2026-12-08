@@ -17,6 +17,8 @@ from typing import Any
 
 import pytest
 
+from tests._helpers import live_gate
+
 # These tests use the real SDK types (not mocks), so they need the [edge] extra.
 # A bare `pip install paretoplanner` must still collect the suite cleanly, hence
 # importorskip rather than a bare import: absent SDK means skip, not ImportError.
@@ -317,10 +319,7 @@ def test_capture_environment_state_populates_host_facts():
     assert env.power_source in ("ac", "battery", None)
 
 
-@pytest.mark.skipif(
-    not os.environ.get("LITERT_LM_MODEL_PATH"),
-    reason="set LITERT_LM_MODEL_PATH to run live LiteRT-LM engine integration test",
-)
+@live_gate("litert-lm-device")
 def test_live_litert_session_with_local_model(tmp_path: Path):
     model_path = Path(os.environ["LITERT_LM_MODEL_PATH"])
     store = EvidenceStore(tmp_path / "live.jsonl")

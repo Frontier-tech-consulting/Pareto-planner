@@ -16,8 +16,7 @@ from __future__ import annotations
 import os
 import subprocess
 
-import pytest
-
+from tests._helpers import live_gate
 from tests._helpers.paths import REPO_ROOT
 
 # The Triton kernel model is a separate example repo; this suite only drives it
@@ -26,10 +25,7 @@ from tests._helpers.paths import REPO_ROOT
 PROJECT_ROOT = REPO_ROOT
 OHLALA_DIR = PROJECT_ROOT.parent / "kernel-engineering" / "ohlala-v1-model"
 
-GPU_REQUIRED = pytest.mark.skipif(
-    os.environ.get("PARETO_GPU_TESTS") != "1",
-    reason="real GPU benchmark: set PARETO_GPU_TESTS=1 (requires modal auth)",
-)
+GPU_REQUIRED = live_gate("gpu-probe")
 
 
 def _modal_reachable() -> bool:
@@ -56,7 +52,7 @@ def _run_modal_target(
     )
 
 
-@pytest.mark.skipif(not _modal_reachable(), reason="modal CLI not installed")
+@live_gate("modal-l4")
 @GPU_REQUIRED
 def test_gpu_parity_gate_real_execution():
     """The real correctness gate on a real card: Triton kernels vs the torch
@@ -69,7 +65,7 @@ def test_gpu_parity_gate_real_execution():
     assert "parity" in result.stdout.lower() or result.returncode == 0
 
 
-@pytest.mark.skipif(not _modal_reachable(), reason="modal CLI not installed")
+@live_gate("modal-l4")
 @GPU_REQUIRED
 def test_gpu_ir_dump_zero_register_spills():
     """The real IR audit: dump TTIR/TTGIR/PTX on the GPU box; the spill count
@@ -84,7 +80,7 @@ def test_gpu_ir_dump_zero_register_spills():
             break
 
 
-@pytest.mark.skipif(not _modal_reachable(), reason="modal CLI not installed")
+@live_gate("modal-l4")
 @GPU_REQUIRED
 def test_gpu_roofline_benchmark_real_execution():
     """The real benchmark: RMSNorm effective bandwidth vs roofline. Asserts the

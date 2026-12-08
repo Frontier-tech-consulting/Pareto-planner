@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 
 import pytest
@@ -24,6 +23,7 @@ from paretoplanner.targets import (
     get_backend,
     resolve,
 )
+from tests._helpers import live_gate
 from tests._helpers.paths import EXAMPLES_DIR, REPO_ROOT
 
 PARETO_ROOT = REPO_ROOT
@@ -119,10 +119,7 @@ _MODAL_TO_TARGET = {
 }
 
 
-@pytest.mark.skipif(
-    os.environ.get("PARETO_GPU_TESTS") != "1" or shutil.which("modal") is None,
-    reason="live NVIDIA probe: set PARETO_GPU_TESTS=1 with modal CLI authenticated",
-)
+@live_gate("modal-l4")
 def test_live_nvidia_modal_silicon_matches_backend_matrix():
     """Verify targets/backends.py SM & FP8 rules against a real Modal NVIDIA GPU."""
     gpu_spec = os.environ.get("PARETO_MODAL_GPU", "L4")
@@ -155,10 +152,7 @@ def test_live_nvidia_modal_silicon_matches_backend_matrix():
     assert resolve(target, "mlx").compatible is False
 
 
-@pytest.mark.skipif(
-    not os.environ.get("PARETO_AMD_SSH"),
-    reason="live AMD ROCm probe: set PARETO_AMD_SSH=user@host (e.g. AMD Developer Cloud MI300X)",
-)
+@live_gate("amd-ssh")
 def test_live_amd_rocm_silicon_matches_backend_matrix():
     """Verify targets/backends.py ROCm rules against a real AMD Instinct VM over SSH."""
     ssh_target = os.environ["PARETO_AMD_SSH"]
@@ -197,10 +191,7 @@ def test_live_amd_rocm_silicon_matches_backend_matrix():
     assert resolve(target, "llamacpp-cuda").compatible is False
 
 
-@pytest.mark.skipif(
-    os.environ.get("PARETO_FIREWORKS_TESTS") != "1",
-    reason="live Fireworks serverless probe: set PARETO_FIREWORKS_TESTS=1 (reads FIREWORKS_API_KEY from .env)",
-)
+@live_gate("fireworks")
 def test_live_fireworks_cheapest_serverless_probe():
     """Verify live Fireworks serverless inference on the cheapest model ($0.05/1M in)."""
     import sys

@@ -39,13 +39,13 @@ from paretoplanner.runtime import (
 )
 from paretoplanner.simulate import MODEL_ARCH_PRESETS, evaluate_roofline, get_quant_format
 from paretoplanner.targets import QuantId, get, get_backend
+from tests._helpers import live_gate
 from tests._helpers.paths import REPO_ROOT
 
 pytestmark = pytest.mark.live
 
 ROOT = REPO_ROOT
 PY = sys.executable
-PROBE_TESTS = os.environ.get("PARETO_PROBE_TESTS") == "1"
 #: The always-on host probe is Apple-silicon specific; skip it everywhere else (CI runs on Linux).
 ON_APPLE_SILICON = platform.system() == "Darwin" and platform.machine() == "arm64"
 MODAL_BUDGET_USD = 2.00
@@ -132,10 +132,7 @@ def prefill_tok_s(target, arch, quant: QuantId) -> float | None:
 # ------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.skipif(
-    not (PROBE_TESTS and ON_APPLE_SILICON),
-    reason="live Apple-silicon host probe; opt-in via PARETO_PROBE_TESTS=1 on an M-series Mac",
-)
+@live_gate("host-probe")
 def test_host_probe_returns_real_measured_values():
     report = probe_host()
     host = report["apple_host"]
@@ -156,9 +153,7 @@ def test_host_probe_returns_real_measured_values():
 # ------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.skipif(
-    not PROBE_TESTS, reason="opt-in: set PARETO_PROBE_TESTS=1 (spends Modal budget < $2)"
-)
+@live_gate("modal-l4")
 def test_real_configuration_simulation_from_measured_probes():
     host = probe_host()["apple_host"]
     l4 = probe_modal("L4")
