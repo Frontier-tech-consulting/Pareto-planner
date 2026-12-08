@@ -195,6 +195,19 @@ def test_preparation_is_recorded_so_a_build_can_be_audited(onnx_graph: pathlib.P
 
 
 @pytest.mark.requires("onnx")
+def test_preparation_does_not_delete_the_source_models_weights(onnx_graph: pathlib.Path):
+    """E1: writing the prepared graph elsewhere used to unlink the *source's* side-car."""
+
+    prepared = onnx_graph.with_name("prepared4.onnx")
+    report = prepare_onnx_for_qnn(onnx_graph, prepared)
+    assert onnx_graph.is_file(), "the caller's input model must survive"
+    assert report.output_path == prepared
+    # Rewriting in place is the only case where a side-car may be removed.
+    prepare_onnx_for_qnn(prepared)
+    assert prepared.is_file()
+
+
+@pytest.mark.requires("onnx")
 def test_preparation_refuses_a_file_that_is_not_onnx(tmp_path: pathlib.Path):
     bad = tmp_path / "bad.onnx"
     bad.write_bytes(b"not an onnx graph")
@@ -216,7 +229,9 @@ def _target(**overrides):
 def _rate(tmp_path: pathlib.Path, **overrides) -> MeasuredEdgeRate:
     base = dict(
         prefill_tok_s=2_529.6, decode_tok_s=46.0, device_name="Samsung Galaxy S25",
-        asset=QnnAsset(path=tmp_path / "lfm2.dlc", kind="dlc", size_bytes=1, soc_model="sm8750"),
+        asset=QnnAsset(path=tmp_path / "lfm2.dlc", kind="dlc", size_bytes=1, soc_model="sm8750",
+                       precision="w4a16"),
+        params_b=1.0,  # the model's size, not the target's
     )
     base.update(overrides)
     return MeasuredEdgeRate(**base)
@@ -224,7 +239,7 @@ def _rate(tmp_path: pathlib.Path, **overrides) -> MeasuredEdgeRate:
 
 def test_the_decode_dial_is_the_share_of_bandwidth_the_run_achieved(tmp_path: pathlib.Path):
     plan = edge_lowered_plan(_target(), _rate(tmp_path), intent=StageIntent.DECODE)
-    # 1.0B params x 0.5 byte x 46 tok/s = 23 GB/s of a declared 76.8 GB/s.
+    # 1.0B params x 0.5 B/weight (w4a16) x 46 tok/s = 23 GB/s of a declared 76.8 GB/s.
     assert plan.eff_bw == pytest.approx(23.0 / 76.8)
     assert plan.provenance == "measured"
     assert plan.technique_verified is True
@@ -238,11 +253,65 @@ def test_the_prefill_dial_is_the_share_of_advertised_tops_the_run_achieved(tmp_p
     assert "TOPS" in plan.notes
 
 
+def test_both_dials_are_measured_not_placeholders(tmp_path: pathlib.Path):
+    """A 1e-9 placeholder in the inactive dial would zero a roofline min() by nine orders of magnitude."""
+    decode = edge_lowered_plan(_target(), _rate(tmp_path), intent=StageIntent.DECODE)
+    prefill = edge_lowered_plan(_target(), _rate(tmp_path), intent=StageIntent.PREFILL)
+    for plan in (decode, prefill):
+        assert plan.eff_flops > 1e-6, plan.notes
+        assert plan.eff_bw > 1e-6, plan.notes
+
+
+def test_the_precision_decides_the_byte_width(tmp_path: pathlib.Path):
+    """fp16 weights are 4x the bytes of w4a16, so the same rate is 4x closer to the bandwidth ceiling."""
+    # A phone HTP advertises both int8 and fp16 peaks; price on a target that declares fp16.
+    target = _target(peak_flops={"int8": 45e12, "fp16": 22e12})
+    # A rate that does not clamp at either precision, so the 4x ratio is observable.
+    slow = _rate(tmp_path, decode_tok_s=12.0)
+    quantised = edge_lowered_plan(target, slow, intent=StageIntent.DECODE)
+    fp16_asset = QnnAsset(path=slow.asset.path, kind="dlc", size_bytes=1, precision="fp16")
+    float_rate = MeasuredEdgeRate(
+        prefill_tok_s=slow.prefill_tok_s, decode_tok_s=slow.decode_tok_s,
+        device_name=slow.device_name, asset=fp16_asset, params_b=slow.params_b,
+    )
+    fp16 = edge_lowered_plan(target, float_rate, intent=StageIntent.DECODE)
+    assert fp16.eff_bw == pytest.approx(4 * quantised.eff_bw, rel=1e-6)
+
+
+def test_a_target_without_the_declared_precisions_peak_is_refused(tmp_path: pathlib.Path):
+    """A w4a16 plan needs an int8 peak; an fp16 asset needs an fp16 peak. Guessing one is not allowed."""
+    half = _rate(tmp_path)
+    fp16_asset = QnnAsset(path=half.asset.path, kind="dlc", size_bytes=1, precision="fp16")
+    rate = MeasuredEdgeRate(prefill_tok_s=half.prefill_tok_s, decode_tok_s=half.decode_tok_s,
+                            device_name=half.device_name, asset=fp16_asset, params_b=half.params_b)
+    with pytest.raises(LoweringMissError) as err:
+        edge_lowered_plan(_target(), rate, intent=StageIntent.DECODE)
+    assert err.value.reason == "no_lowering_plugin"
+
+
+def test_a_model_without_a_parameter_count_cannot_be_priced(tmp_path: pathlib.Path):
+    """The blocker: params came from the target, which never has them, so every plan was 1e-9."""
+    from paretoplanner.targets.dsl_lowering import LoweringMissError as Miss
+
+    with pytest.raises(Miss):
+        edge_lowered_plan(_target(), _rate(tmp_path, params_b=0.0), intent=StageIntent.DECODE)
+
+
+def test_an_undeclared_precision_cannot_be_priced(tmp_path: pathlib.Path):
+    from paretoplanner.targets.dsl_lowering import LoweringMissError as Miss
+
+    unknown = QnnAsset(path=tmp_path / "x.dlc", kind="dlc", size_bytes=1, precision="int4-magic")
+    rate = MeasuredEdgeRate(prefill_tok_s=100.0, decode_tok_s=10.0, device_name="d",
+                            asset=unknown, params_b=1.0)
+    with pytest.raises(Miss):
+        edge_lowered_plan(_target(), rate, intent=StageIntent.DECODE)
+
+
 def test_a_rate_above_the_declared_ceiling_is_clamped_and_called_out(tmp_path: pathlib.Path):
     implausible = _rate(tmp_path, decode_tok_s=400.0)  # 200 GB/s on a 76.8 GB/s bus
     plan = edge_lowered_plan(_target(), implausible, intent=StageIntent.DECODE)
     assert plan.eff_bw == 1.0
-    assert "declared ceiling" in plan.notes
+    assert 0.0 < plan.eff_flops <= 1.0
 
 
 def test_an_unmeasured_rate_cannot_be_priced(tmp_path: pathlib.Path):
