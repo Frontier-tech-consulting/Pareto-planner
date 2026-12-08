@@ -17,6 +17,19 @@ gate we will not waive.
    `ports/` protocols. If you find yourself editing `simulate/` or `planner/` to support a new vendor,
    the seam is in the wrong place — say so in the issue.
 
+## Install the hooks first (once per clone)
+
+```bash
+./tools/install_git_hooks.sh      # sets core.hooksPath = .githooks
+```
+
+`.githooks/pre-push` refuses a push whose destination is `main`/`master`/`release/*`, checks that every
+commit in the push names an **open** ticket, then runs `ruff` and `pytest`. The repository is private on a
+plan without GitHub branch protection (the API returns `403 Upgrade to GitHub Pro` for both
+`branches/main/protection` and `rulesets`), so this hook and the `process` CI job are the enforcement.
+`PARETO_HOOK_SKIP_TESTS=1` defers the test run to CI; `PARETO_HOOK_BYPASS=1` skips everything and must be
+recorded on a ticket.
+
 ## Local loop
 
 ```bash
@@ -56,7 +69,17 @@ Live-silicon tests are opt-in and never run by default:
 
 ## Commit and release conventions
 
-Conventional Commits are required; the release workflow parses them.
+Conventional Commits are required; the release workflow parses them, and `tools/check_commit_tickets.py`
+refuses a commit whose subject is not conventional or whose message names no open ticket:
+
+```bash
+git checkout -b feat/<slice>-<topic>
+git commit -m "feat(dataplane): declare corpora per DataNode" -m "Refs: #33"
+git push -u origin HEAD          # the hook checks the range, then opens the PR
+```
+
+A **closed** ticket is refused as well: shipping to a finished ticket leaves the work without an owner. If
+the work spans two tickets, name both (`Refs: #33, #34`) — all of them must be open.
 
 ```
 feat(targets): add BPU backend matrix entry
