@@ -59,10 +59,15 @@ SUBJECT_PATTERN = re.compile(
 )
 
 #: ``Refs: #12``, ``Closes #12``, ``refs #12,#13`` — anywhere in the message body.
-TICKET_PATTERN = re.compile(r"(?:refs?|closes?|fix(?:es)?)\s*:?\s*((?:#\d+[,\s]*)+)", re.IGNORECASE)
+TICKET_PATTERN = re.compile(
+    r"\b(?:refs?|closes?|fix(?:es)?)\s*:?\s*((?:#\d+[,\s]*)+)", re.IGNORECASE
+)
 
 #: A bare ``#12`` mention still counts: it is explicit, and demanding a keyword only invites fake ones.
-BARE_TICKET_PATTERN = re.compile(r"#(\d+)")
+#: A bare ``#12`` counts, but not a hex colour (``#000``), a URL anchor (``…#12``) or a cross-repo
+#: reference (``other/repo#12``) or a leading-zero numeric (``#000``) — those would attribute
+#: work to a ticket nobody named.
+BARE_TICKET_PATTERN = re.compile(r"(?<![\w/#-])#([1-9]\d*)\b")
 
 
 @dataclass(frozen=True)

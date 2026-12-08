@@ -230,6 +230,18 @@ def test_a_bare_ticket_number_still_counts():
     assert commit.tickets() == (42,)
 
 
+def test_a_hex_colour_or_url_anchor_is_not_a_ticket():
+    """`#000` and `…#12` would otherwise attribute work to a ticket nobody named."""
+    commit = Commit(sha="a" * 40, subject="docs: paint it #000", body="see https://x.test/#12",
+                    parents=("b" * 40,))
+    assert commit.tickets() == ()
+
+
+def test_a_cross_repo_reference_is_not_a_ticket_here():
+    commit = Commit(sha="a" * 40, subject="fix: port", body="from other/repo#12", parents=("b" * 40,))
+    assert commit.tickets() == ()
+
+
 def test_keyword_form_wins_and_is_deduplicated():
     """A ``Refs:`` line is authoritative; prose elsewhere in the body is not a second owner."""
     commit = Commit(
