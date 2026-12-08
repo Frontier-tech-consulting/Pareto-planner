@@ -203,6 +203,13 @@ def test_an_empty_range_raises_its_own_type(repo: pathlib.Path):
         commits_in_range("HEAD", "HEAD", cwd=repo)
 
 
+def test_allow_empty_with_json_stays_machine_readable(repo: pathlib.Path, capsys):
+    code = main(["--base", "HEAD", "--head", "HEAD", "--allow-empty", "--json", "--repo", str(repo)])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True and payload["checked"] == 0
+
+
 def test_load_tickets_normalises_states(tmp_path: pathlib.Path):
     path = tmp_path / "t.json"
     path.write_text(json.dumps([{"number": 1, "state": "open"}, {"number": 2, "state": "CLOSED"}]))

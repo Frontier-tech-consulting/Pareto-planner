@@ -343,7 +343,8 @@ def main(argv: list[str] | None = None) -> int:
         commits = commits_in_range(base, args.head, cwd=args.repo)
     except EmptyRangeError as exc:
         if args.allow_empty:
-            print(f"nothing to check ({exc})")
+            empty = Report(base=base, head=args.head)
+            print(json.dumps(empty.as_dict(), indent=2) if args.json else f"nothing to check ({exc})")
             return 0
         print(f"error: {exc}", file=sys.stderr)
         return 2
