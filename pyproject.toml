@@ -102,6 +102,12 @@ deploy = [
 #   google-cloud-bigquery 3.47.1 — query_and_wait (used instead of query().result(), which can block
 #                                 indefinitely when a jobs.getQueryResults response is lost)
 #   duckdb              2.x     — the no-framework baseline (read_parquet / COPY ... TO)
+# Edge artefact preparation (Spec 13 §8, edge seam). Optional: `onnx` is only needed to *prepare* a graph
+# for the QNN converter (int64 IO truncation, rank-1 Unsqueeze axes, self-contained weights) — the three
+# gates that rejected a real LFM2 export on 2026-12-07. Probing and pricing work without it.
+qnn = [
+    "onnx>=1.17",
+]
 data = [
     "dlt[duckdb,parquet]>=1.32,<1.34",
     "dagster>=1.12,<2",

@@ -99,8 +99,30 @@ _DDP_EXPORTS = frozenset(
 )
 
 
+#: QNN artefact symbols, exported lazily for the same reason as the other three groups.
+_QNN_EXPORTS: frozenset[str] = frozenset(
+    {
+        "DEVICE_PROFILES",
+        "EDGE_MODELS",
+        "MeasuredEdgeRate",
+        "QnnAsset",
+        "QnnAssetError",
+        "QnnDeviceProfile",
+        "QnnDlcLoweringPlugin",
+        "QnnPreparationReport",
+        "device_profile",
+        "edge_lowered_plan",
+        "edge_models_for",
+        "edge_registry",
+        "find_edge_model",
+        "prepare_onnx_for_qnn",
+        "probe_qnn_asset",
+    }
+)
+
+
 def __getattr__(name: str):
-    """Lazily expose session, QAI Hub, and DDP runner symbols to avoid an evidence<->edge import cycle."""
+    """Lazily expose session, QAI Hub, DDP and QNN symbols to avoid an evidence<->edge import cycle."""
     if name in _SESSION_EXPORTS:
         from paretoplanner.edge import session
 
@@ -109,63 +131,55 @@ def __getattr__(name: str):
         from paretoplanner.edge import qai_hub_runner
 
         return getattr(qai_hub_runner, name)
+    if name in _QNN_EXPORTS:
+        from paretoplanner.edge import qnn_dlc
+
+        return getattr(qnn_dlc, name)
     if name in _DDP_EXPORTS:
         from paretoplanner.edge import ddp_runner
 
         return getattr(ddp_runner, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
-
 __all__ = [
+    "backend_name",
     "BackendProbe",
+    "bytes_to_mb",
     "CapabilityMatrix",
-    "CommandOutput",
-    "CommandRunner",
+    "device_profile",
+    "DEVICE_PROFILES",
     "DOCUMENTED_BACKENDS",
-    "DdpDeviceSpec",
-    "DdpEdgeConfig",
-    "DdpEdgeResult",
-    "DdpError",
-    "DdpParsedMetrics",
+    "documented_support",
+    "edge_lowered_plan",
+    "EDGE_MODELS",
+    "edge_models_for",
+    "edge_registry",
     "EdgeRuntime",
-    "EnvironmentState",
     "ExecutionAudit",
     "FailureReason",
+    "find_edge_model",
     "GraphRole",
     "HostProfile",
-    "LITERT_LM_AVAILABLE",
-    "LiteRTSessionConfig",
-    "LiteRTSessionResult",
-    "ProbeLayer",
-    "QAI_HUB_AVAILABLE",
-    "QaiHubProfileConfig",
-    "QaiHubProfileResult",
-    "SplitS24ProfileConfig",
-    "SplitS24ProfileResult",
-    "SubprocessCommandRunner",
-    "TimingSource",
-    "backend_name",
-    "build_ddp_submit_command",
-    "bytes_to_mb",
-    "capture_environment_state",
-    "documented_support",
-    "estimated_ddp_cost_usd",
     "litert_backend_classes",
-    "metrics_from_ddp",
+    "LITERT_LM_AVAILABLE",
+    "MeasuredEdgeRate",
     "metrics_from_litert_benchmark_info",
     "metrics_from_litert_published",
     "metrics_from_litert_session",
     "metrics_from_qai_hub",
-    "parse_ddp_benchmark_output",
+    "prepare_onnx_for_qnn",
     "probe_host",
+    "probe_qnn_asset",
     "probe_sdk_constructible",
     "probe_target_device",
+    "ProbeLayer",
+    "QAI_HUB_AVAILABLE",
     "qai_hub_compute_units",
     "qai_hub_job_types",
-    "run_ddp_edge_bench",
-    "run_litert_session",
-    "run_qai_hub_profile",
-    "run_split_s24_profile",
+    "QnnAsset",
+    "QnnAssetError",
+    "QnnDeviceProfile",
+    "QnnDlcLoweringPlugin",
+    "QnnPreparationReport",
     "us_to_ms",
-    "verify_target_backend",
 ]
