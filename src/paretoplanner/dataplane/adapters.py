@@ -80,6 +80,14 @@ _FILESYSTEM_READERS: dict[str, str] = {
 }
 
 
+#: DuckDB reader per file suffix the baseline adapter can read (case-insensitive).
+_DUCKDB_FILE_READERS: dict[str, str] = {
+    "parquet": "read_parquet",
+    "csv": "read_csv_auto",
+    "jsonl": "read_json_auto",
+}
+
+
 def _filesystem_suffix(source_ref: str) -> str:
     """Lower-case suffix of a filesystem ``source_ref`` (``gs://b/*.parquet`` -> ``parquet``)."""
     name = source_ref.rsplit("/", 1)[-1]
@@ -87,7 +95,7 @@ def _filesystem_suffix(source_ref: str) -> str:
         name = name.split("*", 1)[1]
     if "." not in name:
         return ""
-    return name.rsplit(".", 1)[-1].lower()
+    return name.rsplit(".", 1)[-1].lower()  # suffixes are case-insensitive on real lakes
 
 
 class DataPlaneAdapterUnavailable(ValueError):
@@ -219,6 +227,10 @@ class DltAdapter:
         """
         if spec.transform_sql is not None:
             return False
+        # ``merge`` needs the primary key on the *resource*, which only the iterable path builds. A file or
+        # API source would silently append instead of upserting, duplicating every repeated key.
+        if spec.write_disposition == "merge" and spec.source_kind != "iterable":
+            return False
         if not (spec.source_kind in self.source_kinds and spec.sink_kind in self.sink_kinds):
             return False
         if spec.source_kind == "filesystem":
@@ -338,8 +350,12 @@ class DltAdapter:
         if spec.sink_kind == "filesystem":
             run_kwargs["loader_file_format"] = spec.file_format
         source = self._source(spec, rows)
-        if spec.primary_key:
-            run_kwargs.pop("write_disposition")  # already declared on the resource
+        # ``_source`` attaches ``primary_key`` + ``write_disposition`` to the *resource* only for an
+        # iterable source. Popping the keyword for any other source silently downgraded a ``merge`` to
+        # dlt's default ``append``, which duplicates rows instead of replacing them.
+        resource_owns_disposition = spec.primary_key and spec.source_kind == "iterable"
+        if resource_owns_disposition:
+            run_kwargs.pop("write_disposition")
         try:
             info = pipeline.run(source, **run_kwargs)
         except Exception as exc:  # noqa: BLE001 - narrowed to a named refusal below
@@ -354,10 +370,13 @@ class DltAdapter:
         if info.has_failed_jobs:
             raise RuntimeError(
                 f"dlt job failed for {spec.table_name!r}: "
-                f"{[j.failed_message for j in info.load_packages[0].jobs['failed_jobs']]}"
+                f"{[job.failed_message for package in (info.load_packages or []) for job in package.jobs['failed_jobs']]}"
             )
 
-        jobs = info.load_packages[0].jobs["completed_jobs"] if info.load_packages else []
+        # A run can produce several load packages (one per resource). Reading only the first dropped
+        # later packages' bytes and, worse, reported their failures as an empty list.
+        packages = info.load_packages or []
+        jobs = [job for package in packages for job in package.jobs["completed_jobs"]]
         engine_elapsed = sum(float(job.elapsed or 0.0) for job in jobs) or None
         rows_loaded, columns = self._count_rows(pipeline, spec, workdir, info)
         if spec.sink_kind == "duckdb":
@@ -518,8 +537,14 @@ class DagsterAdapter:
         self._inner = inner
 
     def available(self) -> bool:
-        """Dagster installed (the nested loader is checked when the run starts)."""
-        return _distribution_version(self.distribution) is not None
+        """Dagster *and* its nested loader installed — ``available()`` and ``probe()`` must agree.
+
+        Checking only Dagster let ``resolve_adapter("dagster")`` succeed on a host without dlt/duckdb, and
+        the run died inside Dagster with ``ModuleNotFoundError``.
+        """
+        if _distribution_version(self.distribution) is None:
+            return False
+        return self._loader().available()
 
     def supports(self, spec: PipelineSpec) -> bool:
         """Whatever the nested loader can actually execute — never a capability Dagster does not add."""
@@ -621,10 +646,16 @@ class BigQueryAdapter:
         return _distribution_version(self.distribution) is not None
 
     def supports(self, spec: PipelineSpec) -> bool:
-        """BigQuery source and sink only, and no ``merge`` (a load job cannot upsert)."""
+        """BigQuery source and sink, a declared destination, and no ``merge``.
+
+        A read-only declaration (empty ``sink_ref``) is refused: ``run_etl`` measures a *load*, so reporting
+        rows that were only read would stamp ``provenance="measured"`` on work that never happened.
+        """
         if spec.write_disposition == "merge":
             return False
         if spec.transform_sql is not None:
+            return False
+        if not spec.sink_ref:
             return False
         return spec.source_kind in self.source_kinds and spec.sink_kind in self.sink_kinds
 
@@ -665,7 +696,7 @@ class BigQueryAdapter:
             return bigquery.Client(project=project)
         except Exception as exc:  # noqa: BLE001 - re-raised with a named reason
             raise DataPlaneAdapterUnavailable(
-                "not_installed",
+                "missing_credentials",
                 engine=self.key,
                 detail=f"BigQuery client could not resolve credentials: {type(exc).__name__}",
             ) from exc
@@ -719,6 +750,29 @@ class BigQueryAdapter:
         )
 
 
+def _payload_bytes(connection: Any, spec: PipelineSpec) -> int:
+    """Serialised size of one table, in bytes — the honest stand-in for "bytes this run wrote".
+
+    ``COPY … TO``/``ATTACH`` write pages, so the file is shared across runs and tables. Measuring the table
+    itself keeps ``mb_per_s`` a property of the data, not of history.
+
+    Args:
+        connection: Open DuckDB connection holding ``spec.table_name``.
+        spec: The declaration, for the table name (and the write disposition, which decides whether the
+            table is this run's alone).
+
+    Returns:
+        Byte size of the table's payload, or ``0`` when it cannot be measured.
+    """
+    try:
+        row = connection.execute(
+            f"SELECT sum(length(CAST(to_json(t) AS VARCHAR))) FROM {spec.table_name} AS t"
+        ).fetchone()
+        return int(row[0] or 0) if row else 0
+    except Exception:  # noqa: BLE001 - measurement must not fail the run
+        return 0
+
+
 class DuckDbAdapter:
     """The no-framework baseline: ``duckdb`` reads the source, ``COPY`` writes the sink.
 
@@ -742,10 +796,18 @@ class DuckDbAdapter:
         ``merge`` is refused: this baseline has no upsert. ``append`` is implemented for a DuckDB sink
         (``INSERT INTO`` an existing table) and for a lake (a new file per run, which is what append means
         for a file lake); a ``replace`` truncates or overwrites.
+
+        A filesystem source is only accepted for a suffix this adapter can actually read, and an iterable
+        source requires ``pyarrow`` — claiming either without the capability turned into a misparse or a
+        ``ModuleNotFoundError`` at run time.
         """
         if spec.source_kind not in self.source_kinds or spec.sink_kind not in self.sink_kinds:
             return False
-        return spec.write_disposition != "merge"
+        if spec.write_disposition == "merge":
+            return False
+        if spec.source_kind == "filesystem":
+            return _filesystem_suffix(spec.source_ref) in _DUCKDB_FILE_READERS
+        return _distribution_version("pyarrow") is not None
 
     def probe(self) -> AdapterProbe:
         """Installed version plus the copy formats bound."""
@@ -770,12 +832,27 @@ class DuckDbAdapter:
         self, spec: PipelineSpec, rows: Iterable[Mapping[str, Any]], *, workdir: Path
     ) -> AdapterOutcome:
         """Register the rows (or the source files) and copy them to the declared sink."""
+        if not self.supports(spec):
+            raise DataPlaneAdapterUnavailable(
+                "unsupported_declaration",
+                engine=self.key,
+                detail=f"{spec.describe()} is outside this baseline's capability",
+            )
         import duckdb
 
         con = duckdb.connect()
         try:
             if spec.source_kind == "filesystem":
-                reader = "read_parquet" if spec.source_ref.endswith(".parquet") else "read_csv_auto"
+                reader = _DUCKDB_FILE_READERS.get(_filesystem_suffix(spec.source_ref))
+                if reader is None:
+                    raise DataPlaneAdapterUnavailable(
+                        "unsupported_declaration",
+                        engine=self.key,
+                        detail=(
+                            f"cannot read {spec.source_ref!r}; supported suffixes: "
+                            f"{sorted(_DUCKDB_FILE_READERS)}"
+                        ),
+                    )
                 con.execute(
                     f"CREATE OR REPLACE TABLE {spec.table_name} AS SELECT * FROM {reader}(?)",
                     [spec.source_ref],
@@ -836,7 +913,9 @@ class DuckDbAdapter:
                     spec.file_format, "PARQUET"
                 )
                 con.execute(f"COPY {spec.table_name} TO '{destination}' (FORMAT {fmt})")
-            size_bytes = int(Path(destination).stat().st_size) if Path(destination).is_file() else 0
+            # The payload this run wrote, not the size of the database file: on an ``append`` the file also
+            # holds every earlier run and other tables, which would inflate ``mb_per_s`` for ever.
+            size_bytes = _payload_bytes(con, spec)
         finally:
             con.close()
         return AdapterOutcome(
@@ -908,7 +987,7 @@ def resolve_adapter(engine: str, spec: PipelineSpec | None = None) -> DataPlaneA
             "unsupported_declaration",
             engine=engine,
             candidates=available_adapters(),
-            detail=f"{spec.source_kind!r} -> {spec.sink_kind!r} not served by {engine!r}",
+            detail=f"{engine!r} declined {spec.describe()}",
         )
     return adapter
 

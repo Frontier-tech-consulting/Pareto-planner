@@ -108,9 +108,15 @@ def test_describe_adapters_covers_every_registered_adapter():
 def test_supports_is_narrow_per_adapter():
     """Each adapter declares what it serves, so a declaration cannot reach the wrong library."""
     bigquery_source = PipelineSpec(
-        source_kind="bigquery", source_ref="SELECT 1", sink_kind="bigquery", table_name="t"
+        source_kind="bigquery", source_ref="SELECT 1", sink_kind="bigquery", table_name="t",
+        sink_ref="proj.dataset.table",
     )
     assert BigQueryAdapter().supports(bigquery_source)
+    # A read-only declaration is refused: run_etl measures a load, not a read.
+    read_only = PipelineSpec(
+        source_kind="bigquery", source_ref="SELECT 1", sink_kind="bigquery", table_name="t"
+    )
+    assert BigQueryAdapter().supports(read_only) is False
     assert not DltAdapter().supports(bigquery_source)
     assert not DuckDbAdapter().supports(bigquery_source)
 
