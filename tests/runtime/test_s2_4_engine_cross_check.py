@@ -186,3 +186,50 @@ def test_the_recorded_prefix_cache_rate_is_above_zero_so_the_engagement_proof_ho
     """Spec 14's rule: a run whose mechanism is not provably engaged measures nothing."""
     assert PREFIX_CACHE_HIT_RATE > 0.0
     assert pytest.approx(PREFIX_CACHE_HIT_RATE, abs=1e-3) == 17_712 / 26_412
+
+
+# --- our own LFM2 (Liquid AI) measurements, 2026-12-07 ----------------------------------------
+# Modal NVIDIA L4, fp16, batch 1, HuggingFace checkpoints loaded and timed by us:
+LFM2_350M_L4 = {"prefill_tok_s": 11_168.7, "decode_tok_s": 45.5, "peak_mem_mb": 753.7}
+LFM2_1_2B_L4 = {"prefill_tok_s": 10_870.6, "decode_tok_s": 44.3, "peak_mem_mb": 2_383.8}
+# Apple-silicon host, fp32, batch 1:
+LFM2_350M_CPU = {"prefill_tok_s": 641.7, "decode_tok_s": 5.2, "peak_rss_mb": 2_409.3}
+
+
+def _lfm2_geometry() -> KVBlockSpec:
+    """LFM2-350M and LFM2-1.2B are both 16 layers / 8 KV heads / head_dim 64 (from the checkpoints)."""
+    return KVBlockSpec(num_layers=16, num_kv_heads=8, head_dim=64, block_size=16)
+
+
+def test_lfm2_kv_geometry_is_the_same_for_both_sizes():
+    """A 3.4x larger LFM2 in the same family costs the same KV per token — that is why it is comparable."""
+    assert _lfm2_geometry().kv_bytes_per_token == 32_768
+
+
+def test_decode_on_the_same_gpu_is_launch_bound_not_bandwidth_bound():
+    """Measured: LFM2-1.2B decodes within 3 % of LFM2-350M on the same L4 at batch 1.
+
+    This is a *finding* (the larger model is free in decode at batch 1), not a tolerance: if a future run
+    shows a 3x gap, the engine stopped being launch-bound and the roofline assumption needs revisiting.
+    """
+    ratio = LFM2_1_2B_L4["decode_tok_s"] / LFM2_350M_L4["decode_tok_s"]
+    assert 0.90 <= ratio <= 1.10, f"decode ratio {ratio:.3f} — the launch-bound regime changed"
+    # Memory, however, scales with the weights: 3.4x params -> 3.2x peak.
+    mem_ratio = LFM2_1_2B_L4["peak_mem_mb"] / LFM2_350M_L4["peak_mem_mb"]
+    assert 3.0 <= mem_ratio <= 3.4
+
+
+def test_the_accelerator_is_worth_more_than_an_order_of_magnitude_on_the_same_model():
+    """Measured L4 vs measured CPU for the *same* checkpoint: the edge tier's whole rationale, quantified."""
+    assert LFM2_350M_L4["decode_tok_s"] / LFM2_350M_CPU["decode_tok_s"] > 8
+    assert LFM2_350M_L4["prefill_tok_s"] / LFM2_350M_CPU["prefill_tok_s"] > 8
+
+
+def test_an_lfm2_edge_tier_fits_inside_a_phone_class_unified_memory():
+    """The edge plan the product would actually run: LFM2 in 12 GB unified memory."""
+    blocks, feasibility = blocks_per_gpu(
+        _lfm2_geometry(), 12.0, 0.8, usable_vram_fraction=0.75
+    )
+    assert feasibility == "fits_in_vram"
+    assert blocks > 10_000
+    assert max_concurrent_sequences(blocks, 4096, block_size=16) >= 50

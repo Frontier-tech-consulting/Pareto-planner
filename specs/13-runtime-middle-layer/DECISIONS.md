@@ -447,3 +447,38 @@ separate tier: a fabricated verdict). *Report S25 results as S24 results* (see a
 **Gates.** `G-kv-engine` added (11 → 16 gates in Spec 13): concurrency exact, blocks within 2 %, and the
 naive-estimate over-prediction asserted. A live re-check runs behind the new `vllm-endpoint` gate and
 passed against the running cluster.
+
+## 2026-12-07 — the SLM tier is measured by us on LFM2, and the phone gap is recorded, not filled with vendor numbers
+
+**Decision.** The edge/SLM tier is measured with **Liquid AI LFM2** checkpoints loaded and timed by this
+repository's own scripts, on hardware we control. No vendor-published per-device figure appears in the
+results document, and `vendor_claim` no longer appears in it at all.
+
+**Measured (2026-12-07), batch 1:**
+
+| Model | Where | dtype | prefill tok/s | decode tok/s | memory |
+|---|---|---|---|---|---|
+| LFM2-350M | Modal L4 | fp16 | 11 169 | **45.5** | 754 MB |
+| LFM2-1.2B | Modal L4 | fp16 | 10 871 | **44.3** | 2 384 MB |
+| LFM2-350M | Apple-silicon host | fp32 | 642 | **5.2** | 2 409 MB RSS |
+
+**Two findings, both from the measurements rather than from a model of them.** First, a **3.4× larger model
+in the same family decodes at the same rate** on the same GPU (44.3 vs 45.5 tok/s) — at batch 1 this regime
+is launch- and dependency-bound, so an edge candidate does not have to be the smallest model in the family.
+Memory, by contrast, scales with the weights (3.2× peak for 3.4× params), which is what actually constrains
+the phone. Second, the **same checkpoint on the same-family CPU is 8.7× slower in decode and 17× slower in
+prefill** (5.2 vs 45.5), which is the accelerator tier's entire rationale, quantified on our own hardware.
+
+**Why no phone number.** Three concrete blockers, recorded in the results document: Device Run (rented
+physical phone) is allowlist-only — the API lists a physical Galaxy S24 but exposes no session creation;
+QAI Hub's ONNX→QNN converter rejected our LFM2 graph at three successive gates (`--truncate_64bit_io`
+mandatory for int64 ids, opset-17 `Unsqueeze` axes must be rank-1, then `Input model … does not have a
+producer`), four compile jobs spent; and a self-contained fp32 graph is 1.33 GB, which this link uploads at
+~1.5 MB/s (57 MB in 37 minutes), so each attempt costs most of an hour before the compiler starts.
+
+**Alternatives rejected.** *Keep the vendor per-device table and label it* (the owner's requirement is our
+own measurement; a vendor number is not evidence of anything we can reproduce). *Report the S25 numbers as
+S24* (they are different SoCs, and the S24 has no LLM runtime coverage at all). *Report a decode number from
+a graph we could not get a compiler to accept* (that is a guess with a device name attached). *Skip the
+phone entirely* (the gap is now a documented, actionable list: DDP allowlisting, a `qnn_dlc` export recipe,
+or a locally attached Android device).
