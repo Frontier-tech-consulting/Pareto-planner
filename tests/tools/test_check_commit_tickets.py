@@ -406,12 +406,31 @@ def test_a_lookup_failure_is_reported_as_a_lookup_failure(tmp_path: pathlib.Path
     assert "issues: read" in report.violations[0].detail
 
 
-def test_a_missing_ticket_entry_names_the_file_it_came_from(tmp_path: pathlib.Path):
-    tickets = _tickets(tmp_path, {1: "OPEN"})
-    commit = Commit(sha="a" * 40, subject="feat: x", body="Refs: #7", parents=("b" * 40,))
-    from tools.check_commit_tickets import TicketState, load_tickets
+def test_fetch_tickets_reports_a_403_as_a_permission_problem(monkeypatch: pytest.MonkeyPatch):
+    """The failure that actually happened in CI: the token could not read the issue."""
+    import subprocess as sp
 
-    known = load_tickets(tickets)
-    staged = {n: known.get(n, TicketState("UNKNOWN", f"#{n} is not in {tickets}")) for n in (7,)}
-    report = check_commits([commit], tickets=staged)
-    assert str(tickets) in report.violations[0].detail
+    from tools.check_commit_tickets import fetch_tickets
+
+    def _fake(*args, **kwargs):
+        return sp.CompletedProcess(
+            args=[], returncode=1, stdout="", stderr="gh: HTTP 403: Resource not accessible"
+        )
+
+    monkeypatch.setattr(sp, "run", _fake)
+    states = fetch_tickets({33})
+    assert states[33].state == "UNKNOWN"
+    assert "issues: read" in states[33].detail
+
+
+def test_a_ticket_missing_from_the_supplied_file_is_named(
+    repo: pathlib.Path, tmp_path: pathlib.Path, capsys
+):
+    """Drives ``main()`` rather than rebuilding its dict: the real path is what has to be covered."""
+    _commit(repo, "feat: x\n\nRefs: #7")
+    tickets = _tickets(tmp_path, {1: "OPEN"})
+    code = main(
+        ["--base", "HEAD~1", "--head", "HEAD", "--tickets", str(tickets), "--repo", str(repo)]
+    )
+    assert code == 1
+    assert "is not in" in capsys.readouterr().out
