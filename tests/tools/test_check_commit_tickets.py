@@ -434,3 +434,40 @@ def test_a_ticket_missing_from_the_supplied_file_is_named(
     )
     assert code == 1
     assert "is not in" in capsys.readouterr().out
+
+
+# --- the structural half of "main only accepts PR merges" ------------------------------------
+
+
+def test_a_direct_commit_is_not_a_merge(repo: pathlib.Path):
+    """The rule the CI guard applies on `main`, testable without a GitHub event."""
+    from tools.check_commit_tickets import is_merge_commit
+
+    assert is_merge_commit(_git(repo, "rev-parse", "HEAD").strip(), cwd=repo) is False
+
+
+def test_a_pr_style_merge_is_a_merge(repo: pathlib.Path):
+    from tools.check_commit_tickets import is_merge_commit
+
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _commit(repo, "feat: work\n\nRefs: #33", filename="feature.txt")
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, "docs: sibling\n\nRefs: #33", filename="readme.md")
+    _git(repo, "merge", "--no-ff", "-m", "Merge branch 'feature'", "feature")
+    assert is_merge_commit(_git(repo, "rev-parse", "HEAD").strip(), cwd=repo) is True
+
+
+def test_require_merge_exits_one_for_a_direct_commit(repo: pathlib.Path, capsys):
+    sha = _git(repo, "rev-parse", "HEAD").strip()
+    assert main(["--require-merge", sha, "--repo", str(repo)]) == 1
+    assert "not a merge commit" in capsys.readouterr().err
+
+
+def test_require_merge_exits_zero_for_a_merge(repo: pathlib.Path):
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _commit(repo, "feat: work\n\nRefs: #33", filename="feature.txt")
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, "docs: sibling\n\nRefs: #33", filename="readme.md")
+    _git(repo, "merge", "--no-ff", "-m", "Merge branch 'feature'", "feature")
+    sha = _git(repo, "rev-parse", "HEAD").strip()
+    assert main(["--require-merge", sha, "--repo", str(repo)]) == 0

@@ -26,7 +26,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      issues: read        # the checker reads each ticket's state; without this the lookup is blind
+      issues: read          # the checker reads each ticket's state
+      pull-requests: read   # the main guard confirms a merged PR via /commits/{sha}/pulls
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,9 +44,9 @@ jobs:
         run: |
           # Structure first: a direct commit has one parent. A subject line is trivially spoofable, so it
           # is not evidence of anything.
-          parents="$(git rev-list --no-walk --parents -1 "$HEAD_SHA" | wc -w)"
-          if [[ "$parents" -lt 3 ]]; then
-            echo "::error::$HEAD_SHA has $((parents - 1)) parent(s): main only accepts PR merges."
+          uv sync --extra dev
+          if ! uv run python tools/check_commit_tickets.py --require-merge "$HEAD_SHA"; then
+            echo "::error::$HEAD_SHA is not a merge commit: main only accepts PR merges."
             echo "Open a branch and a pull request instead: see CONTRIBUTING.md."
             exit 1
           fi
