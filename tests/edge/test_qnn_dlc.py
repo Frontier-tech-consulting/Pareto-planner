@@ -194,6 +194,7 @@ def test_preparation_is_recorded_so_a_build_can_be_audited(onnx_graph: pathlib.P
     assert report.output_path.name == "prepared3.onnx"
 
 
+@pytest.mark.requires("onnx")
 def test_preparation_refuses_a_file_that_is_not_onnx(tmp_path: pathlib.Path):
     bad = tmp_path / "bad.onnx"
     bad.write_bytes(b"not an onnx graph")
