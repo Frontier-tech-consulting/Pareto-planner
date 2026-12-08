@@ -285,10 +285,12 @@ def prepare_onnx_for_qnn(
     onnx.checker.check_model(model)
     # ``save_model`` folds external data when the proto carries the tensors, which is what we loaded above.
     onnx.save_model(model, str(target))
-    if target != source:
+    # Only the file we just rewrote may lose its side-car: deleting the *source's* ``.data`` when the
+    # prepared graph goes elsewhere corrupts the caller's input model on disk.
+    if target == source:
         data_file = source.with_suffix(source.suffix + ".data")
         if data_file.exists():
-            data_file.unlink()  # the prepared graph no longer references it
+            data_file.unlink()  # folded into the rewritten graph, no longer referenced
     return QnnPreparationReport(
         input_path=source,
         output_path=target,
@@ -449,6 +451,8 @@ class MeasuredEdgeRate:
         decode_tok_s: Measured decode rate on the device, in tokens/s.
         device_name: Which device produced them.
         asset: The compiled artefact that was profiled.
+        params_b: Parameter count of the model the artefact runs, in billions. It belongs to the *model*:
+            a target has no parameter count, so reading it from one priced every edge plan at ``1e-9``.
         provenance: Trust tier (``measured`` for anything that came from a profile job).
     """
 
@@ -456,7 +460,20 @@ class MeasuredEdgeRate:
     decode_tok_s: float
     device_name: str
     asset: QnnAsset
+    params_b: float = 0.0
     provenance: Provenance = "measured"
+
+
+#: Bytes per weight and the peak-throughput key, per declared precision. A dial computed with the wrong
+#: byte width is wrong by 2x-4x — the difference between "spill it" and "recompute it".
+PRECISION_PROFILE: dict[str, tuple[float, str]] = {
+    "w4a16": (0.5, "int8"),   # 4-bit weights, 16-bit activations -> int8 dp4a
+    "w4": (0.5, "int8"),
+    "w8a8": (1.0, "int8"),
+    "int8": (1.0, "int8"),
+    "fp16": (2.0, "fp16"),
+    "fp32": (4.0, "fp32"),
+}
 
 
 class QnnDlcLoweringPlugin:
@@ -492,9 +509,25 @@ class QnnDlcLoweringPlugin:
             return False
         if not isinstance(quant, MeasuredEdgeRate):
             return False
-        return str(getattr(target, "isa", "")) in {"npu", "ISA.NPU"} and float(
-            getattr(target, "mem_bandwidth_gbs", 0.0) or 0.0
-        ) > 0.0
+        if quant.provenance != "measured" or quant.params_b <= 0.0:
+            return False
+        if quant.asset.precision not in PRECISION_PROFILE:
+            return False
+        stage_rate = (
+            quant.prefill_tok_s if getattr(intent, "value", intent) == "prefill" else quant.decode_tok_s
+        )
+        if stage_rate <= 0.0:
+            return False
+        if str(getattr(target, "isa", "")) not in {"npu", "ISA.NPU"}:
+            return False
+        peak_key = PRECISION_PROFILE[quant.asset.precision or ""][1]
+        try:
+            bandwidth = float(getattr(target, "mem_bandwidth_gbs", 0.0) or 0.0)
+            peak = float((getattr(target, "peak_flops", {}) or {}).get(peak_key, 0.0) or 0.0)
+        except (TypeError, ValueError):
+            return False
+        # The declared precision needs its own peak: a w4a16 plan needs int8, an fp16 asset needs fp16.
+        return bandwidth > 0.0 and peak > 0.0
 
     def lower(
         self,
@@ -516,32 +549,50 @@ class QnnDlcLoweringPlugin:
         from paretoplanner.targets.dsl_lowering import LoweredPlan
 
         rate: MeasuredEdgeRate = quant  # type: ignore[assignment]
-        params_b = float(getattr(target, "params_b", 0.0) or 0.0)
-        notes = [f"device={rate.device_name}", f"asset={rate.asset.describe()}"]
-        if getattr(intent, "value", intent) == "decode":
-            achieved_gbs = params_b * 0.5 * rate.decode_tok_s  # 4-bit weights: 0.5 byte/param
-            fraction = achieved_gbs / float(target.mem_bandwidth_gbs)
-            dial, raw = "eff_bw", achieved_gbs
-            notes.append(f"achieved {achieved_gbs:.1f} GB/s of {target.mem_bandwidth_gbs:.1f} GB/s")
-        else:
-            peak = float((target.peak_flops or {}).get("int8", 0.0) or 0.0)
-            if peak <= 0:
-                raise ValueError("unpriceable_edge_plan: target declares no int8 peak throughput")
-            raw = 2.0 * params_b * 1e9 * rate.prefill_tok_s
-            fraction = raw / peak
-            dial = "eff_flops"
-            notes.append(f"achieved {raw / 1e12:.1f} TOPS of {peak / 1e12:.1f} TOPS")
-        clamped = min(max(fraction, 1e-9), 1.0)
-        if fraction > 1.0:
-            notes.append(f"measured rate implies {fraction:.2f}x the declared ceiling")
+        bytes_per_weight, peak_key = PRECISION_PROFILE[rate.asset.precision or ""]
+        params = rate.params_b * 1e9
+        peak_bw = float(target.mem_bandwidth_gbs)
+        peak_flops = float((target.peak_flops or {}).get(peak_key, 0.0) or 0.0)
+        if peak_flops <= 0.0:
+            raise ValueError(
+                f"unpriceable_edge_plan: target declares no {peak_key} peak throughput "
+                f"(has {sorted(target.peak_flops or {})})"
+            )
+
+        # Both dials are derived from the measured rates: decode is bandwidth-bound and prefill is
+        # compute-bound, but each stage still exercises the other resource. A placeholder in the inactive
+        # dial would zero a roofline ``min(compute, bandwidth)`` by nine orders of magnitude.
+        is_prefill = getattr(intent, "value", intent) == "prefill"
+        weight_bytes = params * bytes_per_weight
+        flops_per_token = 2.0 * params
+        stage_tok_s = rate.prefill_tok_s if is_prefill else rate.decode_tok_s
+        achieved_flops = flops_per_token * stage_tok_s
+        # ``weight_bytes`` is bytes/token and ``stage_tok_s`` tokens/s, so the product is bytes/s; the
+        # ceiling is GB/s. Dividing one by the other without the 1e9 made every measured run look 9
+        # orders of magnitude too fast (and clamp to 1.0) — caught by its own test.
+        achieved_gbs = weight_bytes * stage_tok_s / 1e9
+
+        def share(value: float, ceiling: float) -> float:
+            """Fraction of a declared ceiling, clamped into ``(0, 1]``."""
+            return min(max(value / ceiling, 1e-9), 1.0)
+
+        notes = [
+            f"device={rate.device_name}",
+            f"asset={rate.asset.describe()}",
+            f"params={rate.params_b:.2f}B @ {rate.asset.precision} = {bytes_per_weight} B/weight",
+            f"achieved {achieved_flops / 1e12:.2f} TOPS of {peak_flops / 1e12:.1f} {peak_key}; "
+            f"{achieved_gbs:.1f} GB/s of {peak_bw:.1f} GB/s",
+        ]
+        if achieved_flops > peak_flops:
+            notes.append("measured rate exceeds the declared compute ceiling")
         return LoweredPlan(
             intent=intent,
             target_key=f"{target.vendor}/{target.family}",
             backend_key=self.key,
             lowerer_key=self.key,
             technique=f"qnn_dlc:{rate.asset.kind}",
-            eff_flops=clamped if dial == "eff_flops" else 1e-9,
-            eff_bw=clamped if dial == "eff_bw" else 1e-9,
+            eff_flops=share(achieved_flops, peak_flops),
+            eff_bw=share(achieved_gbs, peak_bw),
             technique_verified=rate.asset.kind in ("dlc", "context_binary"),
             provenance=rate.provenance,
             notes="; ".join(notes),
