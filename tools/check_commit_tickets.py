@@ -66,6 +66,20 @@ BARE_TICKET_PATTERN = re.compile(r"#(\d+)")
 
 
 @dataclass(frozen=True)
+class TicketState:
+    """What the lookup learned about one ticket, including *why* it could not be read.
+
+    Attributes:
+        state: ``OPEN``, ``CLOSED`` or ``UNKNOWN``.
+        detail: The lookup's own error when it is ``UNKNOWN``, so a CI failure that is really a permissions
+            problem does not masquerade as "this ticket does not exist".
+    """
+
+    state: str
+    detail: str = ""
+
+
+@dataclass(frozen=True)
 class Commit:
     """One commit in the range, as the checker sees it.
 
@@ -210,9 +224,15 @@ def load_tickets(path: Path) -> dict[int, str]:
     return tickets
 
 
-def fetch_tickets(numbers: set[int]) -> dict[int, str]:
-    """Look tickets up through ``gh``, returning ``{number: OPEN|CLOSED|UNKNOWN}``."""
-    resolved: dict[int, str] = {}
+def fetch_tickets(numbers: set[int]) -> dict[int, TicketState]:
+    """Look tickets up through ``gh``.
+
+    Returns:
+        ``{number: TicketState}``. A lookup that fails for a reason other than "no such issue" carries that
+        reason in ``detail`` — a 403 from a workflow token without ``issues: read`` must not be reported as
+        "the ticket does not exist", which sends the reader hunting for the wrong problem.
+    """
+    resolved: dict[int, TicketState] = {}
     for number in sorted(numbers):
         result = subprocess.run(
             ["gh", "issue", "view", str(number), "--json", "state"],
@@ -221,19 +241,25 @@ def fetch_tickets(numbers: set[int]) -> dict[int, str]:
             check=False,
         )
         if result.returncode != 0:
-            resolved[number] = "UNKNOWN"
+            message = (result.stderr or result.stdout).strip().splitlines()
+            first = message[0] if message else f"gh exited {result.returncode}"
+            hint = ""
+            if "403" in first or "Forbidden" in first or "not accessible" in first:
+                hint = " (grant `issues: read` to the workflow token)"
+            resolved[number] = TicketState("UNKNOWN", f"could not read #{number}: {first}{hint}")
             continue
         try:
-            resolved[number] = json.loads(result.stdout).get("state", "UNKNOWN").upper()
+            state = json.loads(result.stdout).get("state", "UNKNOWN").upper()
         except json.JSONDecodeError:
-            resolved[number] = "UNKNOWN"
+            state = "UNKNOWN"
+        resolved[number] = TicketState(state, "" if state != "UNKNOWN" else "gh returned no state")
     return resolved
 
 
 def check_commits(
     commits: list[Commit],
     *,
-    tickets: dict[int, str],
+    tickets: dict[int, str | TicketState],
     base: str = "",
     head: str = "",
 ) -> Report:
@@ -266,10 +292,12 @@ def check_commits(
             )
             continue
         for number in numbers:
-            state = tickets.get(number, "UNKNOWN")
+            entry = tickets.get(number)
+            state = entry.state if isinstance(entry, TicketState) else (entry or "UNKNOWN")
+            detail = entry.detail if isinstance(entry, TicketState) else ""
             if state == "UNKNOWN":
                 report.violations.append(
-                    Violation(commit.sha, "unknown_ticket", f"#{number} does not exist")
+                    Violation(commit.sha, "unknown_ticket", detail or f"#{number} does not exist")
                 )
             elif state != "OPEN":
                 report.violations.append(
@@ -310,7 +338,10 @@ def main(argv: list[str] | None = None) -> int:
     numbers = {number for commit in commits if not commit.is_merge for number in commit.tickets()}
     if args.tickets is not None:
         known = load_tickets(args.tickets)
-        tickets = {number: known.get(number, "UNKNOWN") for number in numbers}
+        tickets: dict[int, str | TicketState] = {
+            number: known.get(number, TicketState("UNKNOWN", f"#{number} is not in {args.tickets}"))
+            for number in numbers
+        }
     else:
         tickets = fetch_tickets(numbers)
 

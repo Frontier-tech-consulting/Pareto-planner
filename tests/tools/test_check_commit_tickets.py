@@ -230,3 +230,31 @@ def test_the_hook_is_installed_by_a_script_that_sets_core_hookspath():
     installer = pathlib.Path(__file__).resolve().parents[2] / "tools" / "install_git_hooks.sh"
     text = installer.read_text()
     assert "core.hooksPath .githooks" in text
+
+
+def test_a_lookup_failure_is_reported_as_a_lookup_failure(tmp_path: pathlib.Path):
+    """A 403 from a workflow token without ``issues: read`` is not "this ticket does not exist".
+
+    This exact confusion happened in the first CI run of the guard: the job failed with
+    ``unknown_ticket #33 does not exist`` while the ticket was open — the token simply could not read it.
+    """
+    from tools.check_commit_tickets import TicketState
+
+    commit = Commit(sha="a" * 40, subject="feat: x", body="Refs: #33", parents=("b" * 40,))
+    report = check_commits(
+        [commit],
+        tickets={33: TicketState("UNKNOWN", "could not read #33: HTTP 403 (grant `issues: read`)")},
+    )
+    assert [v.reason for v in report.violations] == ["unknown_ticket"]
+    assert "issues: read" in report.violations[0].detail
+
+
+def test_a_missing_ticket_entry_names_the_file_it_came_from(tmp_path: pathlib.Path):
+    tickets = _tickets(tmp_path, {1: "OPEN"})
+    commit = Commit(sha="a" * 40, subject="feat: x", body="Refs: #7", parents=("b" * 40,))
+    from tools.check_commit_tickets import TicketState, load_tickets
+
+    known = load_tickets(tickets)
+    staged = {n: known.get(n, TicketState("UNKNOWN", f"#{n} is not in {tickets}")) for n in (7,)}
+    report = check_commits([commit], tickets=staged)
+    assert str(tickets) in report.violations[0].detail

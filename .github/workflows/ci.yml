@@ -24,6 +24,9 @@ jobs:
   process:
     name: Process (ticket per commit, PR-only main)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read        # the checker reads each ticket's state; without this the lookup is blind
     steps:
       - uses: actions/checkout@v4
         with:
