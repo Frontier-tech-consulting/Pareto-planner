@@ -41,7 +41,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 refused: pushing to ${remote_ref#refs/heads/} is not allowed.
 
   This repository cannot use GitHub branch protection (private repo, no Pro plan — the API returns
-  403 for both protection and rulesets), so the rule is enforced here. Work on a branch and open a PR:
+  403 for both protection and rulesets), so the rule is enforced here. Work on a branch and open a pull request:
 
       git checkout -b feat/<slice>-<topic>
       git commit -m "feat(scope): what changed" -m "Refs: #<ticket>"

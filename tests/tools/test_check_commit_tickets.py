@@ -44,10 +44,17 @@ def _git(repo: pathlib.Path, *args: str) -> str:
     return result.stdout
 
 
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+
 @pytest.fixture
 def repo(tmp_path: pathlib.Path) -> pathlib.Path:
-    """A repository with one base commit, ready for the test's own commits."""
+    """A repository with one base commit, the tracked tooling, and room for the test's own commits."""
     _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "check_commit_tickets.py").write_text(
+        (REPO_ROOT / "tools" / "check_commit_tickets.py").read_text()
+    )
     (tmp_path / "file.txt").write_text("base\n")
     _git(tmp_path, "add", ".")
     _git(tmp_path, "commit", "-q", "-m", "chore: base", "-m", "Refs: #1")
@@ -125,12 +132,14 @@ def test_a_merge_commit_is_exempt(repo: pathlib.Path):
     _git(repo, "checkout", "-q", "-b", "feature")
     _commit(repo, "feat: work\n\nRefs: #33", filename="feature.txt")
     _git(repo, "checkout", "-q", "main")
-    _commit(repo, "docs: readme", filename="readme.md")
-    merge = _git(repo, "merge", "--no-ff", "-m", "Merge branch 'feature'", "feature").strip()
-    commits = commits_in_range("HEAD~2", "HEAD", cwd=repo)
-    report = check_commits(commits, tickets={33: "OPEN"})
-    assert report.skipped_merges >= 1
-    assert all(c.sha != merge for c in report.checked)
+    _commit(repo, "docs: readme\n\nRefs: #33", filename="readme.md")
+    # ``git merge`` prints prose; the sha has to be read separately or the assertion is vacuous.
+    _git(repo, "merge", "--no-ff", "-m", "Merge branch 'feature'", "feature")
+    merge = _git(repo, "rev-parse", "HEAD").strip()
+    report = check_commits(commits_in_range("HEAD~2", "HEAD", cwd=repo), tickets={33: "OPEN"})
+    assert report.skipped_merges == 1
+    assert all(commit.sha != merge for commit in report.checked)
+    assert report.ok, report.violations
 
 
 def test_the_report_renders_one_line_per_violation(repo: pathlib.Path):
@@ -256,20 +265,98 @@ def test_keyword_form_wins_and_is_deduplicated():
 # ---------------------------------------------------------------------------------------------
 
 
-def test_the_pre_push_hook_refuses_a_push_to_main():
-    """The hook is the enforcement that travels with the clone; a comment cannot be trusted."""
-    hook = pathlib.Path(__file__).resolve().parents[2] / ".githooks" / "pre-push"
-    text = hook.read_text()
-    assert "refs/heads/main" in text
-    assert "PARETO_HOOK_BYPASS" in text, "an escape hatch must exist and be loud"
-    assert "check_commit_tickets.py" in text
-    assert hook.stat().st_mode & 0o111, "the hook must be executable in the repository"
+HOOK = pathlib.Path(__file__).resolve().parents[2] / ".githooks" / "pre-push"
+INSTALLER = pathlib.Path(__file__).resolve().parents[2] / "tools" / "install_git_hooks.sh"
+ZERO = "0" * 40
 
 
-def test_the_hook_is_installed_by_a_script_that_sets_core_hookspath():
-    installer = pathlib.Path(__file__).resolve().parents[2] / "tools" / "install_git_hooks.sh"
-    text = installer.read_text()
-    assert "core.hooksPath .githooks" in text
+def _run_hook(repo: pathlib.Path, stdin: str, **env_overrides: str) -> subprocess.CompletedProcess:
+    """Execute the hook as git would: argv=remote, stdin=``<local ref> <sha> <remote ref> <sha>``."""
+    env = {
+        "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+        "HOME": str(repo),
+        "PARETO_HOOK_SKIP_TESTS": "1",  # the ruff/pytest stage is covered by the suite running right now
+        **env_overrides,
+    }
+    return subprocess.run(
+        ["bash", str(HOOK), "origin"], cwd=repo, input=stdin, capture_output=True, text=True,
+        check=False, env=env, timeout=180,
+    )
+
+
+def test_the_hook_refuses_a_push_to_main(repo: pathlib.Path):
+    """Executed, not grepped: a bash syntax error or a commented-out check must fail this test."""
+    sha = _git(repo, "rev-parse", "HEAD").strip()
+    result = _run_hook(repo, f"refs/heads/main {sha} refs/heads/main {ZERO}\n")
+    assert result.returncode == 1
+    output = result.stderr + result.stdout
+    assert "refused" in output.lower()
+    assert "main" in output
+    # The refusal must teach the sanctioned path, not just say no.
+    assert "git checkout -b" in output and "pull request" in output.lower()
+
+
+def test_the_hook_refuses_master_and_release_branches_too(repo: pathlib.Path):
+    sha = _git(repo, "rev-parse", "HEAD").strip()
+    for branch in ("refs/heads/master", "refs/heads/release/1.0"):
+        result = _run_hook(repo, f"{branch} {sha} {branch} {ZERO}\n")
+        assert result.returncode == 1, branch
+
+
+def test_the_hook_runs_the_checker_and_names_the_ticket_it_could_not_verify(repo: pathlib.Path):
+    """A feature branch reaches the checker; the fixture repo is not on GitHub, so the lookup is blind.
+
+    The point of the assertion is that the refusal comes from the checker with the ticket number in it —
+    a bash error or a missing tool would produce neither.
+    """
+    _git(repo, "checkout", "-q", "-b", "feat/ok")
+    sha = _commit(repo, "feat: work\n\nRefs: #1")
+    result = _run_hook(repo, f"refs/heads/feat/ok {sha} refs/heads/feat/ok {ZERO}\n")
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "#1" in output
+    assert "unknown_ticket" in output or "could not read" in output
+
+
+def test_the_hook_refuses_a_commit_that_names_no_ticket(repo: pathlib.Path):
+    _git(repo, "checkout", "-q", "-b", "feat/unticketed")
+    sha = _commit(repo, "feat: work with no ticket")
+    result = _run_hook(repo, f"refs/heads/feat/unticketed {sha} refs/heads/feat/unticketed {ZERO}\n")
+    assert result.returncode == 1
+    assert "no_ticket" in result.stdout
+
+
+def test_the_hook_ignores_a_branch_deletion(repo: pathlib.Path):
+    """Routine cleanup must not pay for a lint and a test run — that is what pushes people to the bypass."""
+    result = _run_hook(
+        repo, f"(delete) {ZERO} refs/heads/gone {_git(repo, 'rev-parse', 'HEAD').strip()}\n"
+    )
+    assert result.returncode == 0
+    assert "only deletions" in result.stdout
+
+
+def test_the_bypass_is_loud_and_only_on_an_explicit_variable(repo: pathlib.Path):
+    sha = _git(repo, "rev-parse", "HEAD").strip()
+    result = _run_hook(repo, f"refs/heads/main {sha} refs/heads/main {ZERO}\n", PARETO_HOOK_BYPASS="1")
+    assert result.returncode == 0
+    assert "WARNING" in result.stderr
+
+
+def test_the_installer_points_the_clone_at_the_tracked_hooks(repo: pathlib.Path):
+    hooks_dir = repo / ".githooks"
+    hooks_dir.mkdir()
+    (hooks_dir / "pre-push").write_text(HOOK.read_text())
+    result = subprocess.run(
+        ["bash", str(INSTALLER)], cwd=repo, capture_output=True, text=True, check=False,
+        env={"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "HOME": str(repo)},
+    )
+    assert result.returncode == 0, result.stderr
+    assert _git(repo, "config", "--get", "core.hooksPath").strip() == ".githooks"
+
+
+def test_the_hook_and_installer_are_executable_in_the_repository():
+    assert HOOK.stat().st_mode & 0o111
+    assert INSTALLER.stat().st_mode & 0o111
 
 
 def test_fetch_tickets_passes_the_repo_through(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path):
