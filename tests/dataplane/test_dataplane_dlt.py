@@ -418,3 +418,109 @@ def test_duckdb_baseline_appends_without_truncating(tmp_path: pathlib.Path):
         assert con.execute("SELECT count(*) FROM corpus").fetchone()[0] == 10
     finally:
         con.close()
+
+
+# --- retrospective review findings (S5.7) ------------------------------------------------------
+
+
+def test_a_filesystem_merge_is_refused_rather_than_silently_downgraded_to_append(tmp_path: pathlib.Path):
+    """B1: the adapter popped ``write_disposition`` for any source that set a primary key, but only an
+    iterable source carries it on the resource — so a filesystem ``merge`` quietly appended duplicates."""
+    spec = PipelineSpec(
+        engine="dlt", source_kind="filesystem", source_ref=str(tmp_path / "in" / "*.csv"),
+        sink_kind="duckdb", table_name="corpus", write_disposition="merge", primary_key="id",
+    )
+    # The refusal happens at resolution, before any pipeline is built — dlt would otherwise accept the
+    # declaration and append, because the resource never receives the primary key.
+    from paretoplanner.dataplane.adapters import DataPlaneAdapterUnavailable, resolve_adapter
+
+    with pytest.raises(DataPlaneAdapterUnavailable) as err:
+        resolve_adapter("dlt", spec)
+    assert err.value.reason == "unsupported_declaration"
+    assert "merge" in str(err.value)
+
+
+def test_duckdb_baseline_refuses_a_suffix_it_cannot_read(tmp_path: pathlib.Path):
+    """M5: every non-``.parquet`` path was routed to ``read_csv_auto``, so JSONL was parsed as CSV."""
+    jsonl = tmp_path / "in" / "corpus.jsonl"
+    jsonl.parent.mkdir()
+    jsonl.write_text('{"id": 1}\n')
+    spec = PipelineSpec(
+        engine="duckdb", source_kind="filesystem", source_ref=str(jsonl),
+        sink_kind="filesystem", sink_ref=str(tmp_path / "lake"), table_name="corpus",
+        file_format="parquet",
+    )
+    assert DuckDbAdapter().supports(spec) is True  # .jsonl is readable now, explicitly
+
+    unknown = PipelineSpec(
+        engine="duckdb", source_kind="filesystem", source_ref=str(tmp_path / "in" / "*.avro"),
+        sink_kind="filesystem", sink_ref=str(tmp_path / "lake"), table_name="corpus",
+        file_format="parquet",
+    )
+    assert DuckDbAdapter().supports(unknown) is False
+
+
+def test_the_baseline_reports_payload_bytes_not_the_whole_database_file(tmp_path: pathlib.Path):
+    """B3: file size counted earlier appends and other tables as if this run had written them."""
+    spec = PipelineSpec(
+        engine="duckdb", source_kind="iterable", sink_kind="duckdb",
+        sink_ref=str(tmp_path / "c.duckdb"), table_name="corpus", write_disposition="append",
+    )
+    first = run_etl(spec, _rows(50), workdir=tmp_path / "w1", vcpu_count=4, adapter=DuckDbAdapter())
+    second = run_etl(spec, _rows(50), workdir=tmp_path / "w2", vcpu_count=4, adapter=DuckDbAdapter())
+    # Equal batches must report equal payloads; before the fix the second run reported the whole file.
+    assert first.bytes_loaded > 0
+    assert second.bytes_loaded == pytest.approx(first.bytes_loaded, rel=0.05)
+
+
+def test_a_run_that_moved_nothing_cannot_be_priced(tmp_path: pathlib.Path):
+    """B4: ``build_plan`` stamped ``measured`` and clamped a zero ratio to 1e-9."""
+    from dataclasses import replace
+
+    from paretoplanner.dataplane.lowering import build_plan
+    from paretoplanner.environments import DataNode
+
+    node = DataNode(name="n", engine="dlt", vcpu_count=4, ram_gb=8.0, nvme_gb=10.0,
+                    throughput_rows_s=100.0, throughput_mb_s=1.0)
+    empty = replace(_empty_run(), rows_loaded=0)
+    with pytest.raises(ValueError, match="unmeasured_run"):
+        build_plan(node, run=empty)
+
+
+def test_a_modelled_run_stays_modelled_in_the_plan(tmp_path: pathlib.Path):
+    """B4: ``provenance`` was hardcoded to ``measured`` whenever a run object was supplied."""
+    from dataclasses import replace
+
+    from paretoplanner.dataplane.lowering import build_plan
+    from paretoplanner.environments import DataNode
+
+    node = DataNode(name="n", engine="dlt", vcpu_count=4, ram_gb=8.0, nvme_gb=10.0,
+                    throughput_rows_s=100.0, throughput_mb_s=1.0)
+    labelled = replace(_empty_run(), provenance="vendor_claim")
+    assert build_plan(node, run=labelled).provenance == "vendor_claim"
+
+
+def test_the_etl_plugin_is_total_for_a_mis_typed_payload():
+    """M8: ``supports`` ignored ``quant``, so a non-EtlRun passed it and then raised inside ``lower``."""
+    from paretoplanner.dataplane.lowering import EtlLoweringPlugin
+    from paretoplanner.environments import DataNode
+    from paretoplanner.standards import StageIntent
+
+    plugin = EtlLoweringPlugin()
+    node = DataNode(name="n", engine="dlt", vcpu_count=4, ram_gb=8.0, nvme_gb=10.0,
+                    throughput_rows_s=100.0, throughput_mb_s=1.0)
+    assert plugin.supports(node, None, StageIntent.ETL, quant={"rows": 1}) is False
+    broken = type("T", (), {"throughput_rows_s": "fast", "throughput_mb_s": 1.0, "vcpu_count": 4})()
+    assert plugin.supports(broken, None, StageIntent.ETL) is False
+
+
+def _empty_run():
+    from paretoplanner.dataplane import EtlRun
+
+    return EtlRun(
+        engine="dlt",
+        spec=PipelineSpec(source_kind="iterable", table_name="corpus"),
+        rows_loaded=1, bytes_loaded=1, wall_s=1.0, cpu_s=0.5, vcpu_count=2,
+        rows_per_s=1.0, mb_per_s=1.0, cpu_busy_fraction=0.25, engine_elapsed_s=None,
+        destination="duckdb", columns=("id",), provenance="measured",
+    )

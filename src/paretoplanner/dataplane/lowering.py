@@ -97,11 +97,22 @@ class EtlLoweringPlugin:
         quant: Any | None = None,
     ) -> bool:
         """ETL only, and only for a node-shaped ``target`` that declares sustained throughput."""
-        if intent is not StageIntent.ETL:
+        if getattr(intent, "value", intent) != "etl":
             return False
-        return float(getattr(target, "throughput_rows_s", 0.0) or 0.0) > 0.0 and (
-            float(getattr(target, "throughput_mb_s", 0.0) or 0.0) > 0.0
-        )
+        if quant is not None and not isinstance(quant, EtlRun):
+            # A mis-typed payload must not reach ``lower`` and be silently dropped there.
+            return False
+        if quant is not None and not (quant.cpu_busy_fraction and quant.cpu_busy_fraction > 0.0):
+            return False
+        # ``supports`` is a predicate, so it must be total: a non-numeric or missing attribute is a
+        # refusal, not a TypeError halfway through resolution.
+        try:
+            rows = float(getattr(target, "throughput_rows_s", 0.0) or 0.0)
+            mb = float(getattr(target, "throughput_mb_s", 0.0) or 0.0)
+            vcpus = float(getattr(target, "vcpu_count", 0) or 0)
+        except (TypeError, ValueError):
+            return False
+        return rows > 0.0 and mb > 0.0 and vcpus > 0.0
 
     def lower(
         self,
@@ -169,6 +180,13 @@ def build_plan(node: DataNode, *, run: EtlRun | None = None) -> LoweredPlan:
             ),
         )
 
+    if run.rows_loaded <= 0 or run.bytes_loaded <= 0:
+        # ``build_plan`` is public; a caller can hand it an empty EtlRun that never went through ``run_etl``.
+        raise ValueError(
+            "unmeasured_run: EtlRun reports no rows or no bytes; an empty run prices nothing"
+        )
+    if node.throughput_rows_s <= 0:
+        raise ValueError("incomplete_data_node: throughput_rows_s must be > 0")
     row_ratio = run.rows_per_s / node.throughput_rows_s
     bw_fraction = min(max(row_ratio, 1e-9), 1.0)
     cpu_fraction = run.cpu_busy_fraction
@@ -190,8 +208,8 @@ def build_plan(node: DataNode, *, run: EtlRun | None = None) -> LoweredPlan:
         technique=f"dataplane:{engine}",
         eff_flops=flops_fraction,
         eff_bw=bw_fraction,
-        technique_verified=run.rows_loaded > 0 and run.bytes_loaded > 0,
-        provenance="measured",
+        technique_verified=True,  # guarded above: rows and bytes were both observed
+        provenance=run.provenance,  # never upgraded: a ``modelled`` run stays modelled
         notes=(
             f"measured {run.describe()}; declared {node.throughput_rows_s:.1f} rows/s / "
             f"{node.throughput_mb_s:.3f} MB/s; achieved/declared={row_ratio:.3f}x; {cpu_note}"
@@ -269,6 +287,8 @@ def etl_feeds_the_accelerator(
         raise ValueError("invalid_accelerator_rate: accelerator_tok_s must be > 0")
     if corpus.tokens_per_row <= 0:
         raise ValueError("invalid_corpus: tokens_per_row must be > 0")
+    if float(getattr(node, "throughput_rows_s", 0.0) or 0.0) <= 0.0:
+        raise ValueError("incomplete_data_node: throughput_rows_s must be > 0")
     required = accelerator_tok_s / corpus.tokens_per_row
     if run is not None:
         available = run.rows_per_s
