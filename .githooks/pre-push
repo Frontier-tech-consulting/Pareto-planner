@@ -26,12 +26,14 @@ fi
 remote="${1:-origin}"
 zero_sha="0000000000000000000000000000000000000000"
 failed=0
+pushed_any=0
 
 # --- 1. refuse protected destinations ------------------------------------------------------------
 while read -r local_ref local_sha remote_ref remote_sha; do
   [[ -z "${local_ref:-}" ]] && continue
-  # A branch deletion (local_sha all zeros) is not a code push.
+  # A branch deletion (local_sha all zeros) is not a code push: nothing to lint or test.
   [[ "$local_sha" == "$zero_sha" ]] && continue
+  pushed_any=1
 
   case "$remote_ref" in
     refs/heads/main|refs/heads/master|refs/heads/release/*)
@@ -39,7 +41,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 refused: pushing to ${remote_ref#refs/heads/} is not allowed.
 
   This repository cannot use GitHub branch protection (private repo, no Pro plan — the API returns
-  403 for both protection and rulesets), so the rule is enforced here. Work on a branch and open a PR:
+  403 for both protection and rulesets), so the rule is enforced here. Work on a branch and open a pull request:
 
       git checkout -b feat/<slice>-<topic>
       git commit -m "feat(scope): what changed" -m "Refs: #<ticket>"
@@ -56,10 +58,16 @@ EOF
   # Base the range on what the remote already has for this branch; for a new branch, on origin/main.
   if [[ "$remote_sha" != "$zero_sha" ]]; then
     base="$remote_sha"
-  elif git rev-parse --verify -q origin/main >/dev/null; then
-    base="$(git merge-base origin/main "$local_sha" 2>/dev/null || echo origin/main)"
   else
-    base="$(git rev-list --max-parents=0 "$local_sha" | tail -1)"
+    # A new branch: diff against the remote's main, preferring the remote being pushed to.
+    base=""
+    for candidate in "${remote}/main" "origin/main"; do
+      if git rev-parse --verify -q "$candidate" >/dev/null; then
+        base="$(git merge-base "$candidate" "$local_sha" 2>/dev/null || echo "$candidate")"
+        break
+      fi
+    done
+    [[ -z "$base" ]] && base="$(git rev-list --max-parents=0 "$local_sha" | tail -1)"
   fi
 
   echo "pre-push: checking ${remote_ref#refs/heads/} (${base:0:12}..${local_sha:0:12})"
@@ -80,6 +88,13 @@ done
 
 if [[ "$failed" -ne 0 ]]; then
   exit 1
+fi
+
+# Nothing but deletions: routine branch cleanup must not pay for a lint and a test run, or people learn
+# to reach for PARETO_HOOK_BYPASS=1 and the guard stops meaning anything.
+if [[ "$pushed_any" -eq 0 ]]; then
+  echo "pre-push: only deletions, nothing to check"
+  exit 0
 fi
 
 # --- 3. fast gates: lint always, tests unless explicitly skipped ---------------------------------

@@ -59,10 +59,14 @@ SUBJECT_PATTERN = re.compile(
 )
 
 #: ``Refs: #12``, ``Closes #12``, ``refs #12,#13`` — anywhere in the message body.
-TICKET_PATTERN = re.compile(r"(?:refs?|closes?|fix(?:es)?)\s*:?\s*((?:#\d+[,\s]*)+)", re.IGNORECASE)
+TICKET_PATTERN = re.compile(
+    r"\b(?:refs?|closes?|fix(?:es)?)\s*:?\s*((?:#\d+[,\s]*)+)", re.IGNORECASE
+)
 
 #: A bare ``#12`` mention still counts: it is explicit, and demanding a keyword only invites fake ones.
-BARE_TICKET_PATTERN = re.compile(r"#(\d+)")
+#: A bare ``#12`` counts, but not a hex colour (``#000``), a URL anchor (``…#12``) or a cross-repo
+#: reference (``other/repo#12``) — those would attribute work to a ticket nobody named.
+BARE_TICKET_PATTERN = re.compile(r"(?<![\w/#-])#(\d+)\b")
 
 
 @dataclass(frozen=True)
@@ -170,7 +174,11 @@ class Report:
 
 
 class GitError(RuntimeError):
-    """Raised when git cannot answer (missing ref, not a repository)."""
+    """Raised when git cannot answer (missing ref, not a repository, corrupt object)."""
+
+
+class EmptyRangeError(GitError):
+    """Raised when ``base..head`` contains no commits — the *only* condition ``--allow-empty`` excuses."""
 
 
 def _git(*args: str, cwd: Path | None = None) -> str:
@@ -207,7 +215,7 @@ def commits_in_range(base: str, head: str, *, cwd: Path | None = None) -> list[C
             )
         )
     if not commits:
-        raise GitError(f"empty range {base}..{head}: nothing to check")
+        raise EmptyRangeError(f"empty range {base}..{head}: nothing to check")
     return commits
 
 
@@ -219,12 +227,16 @@ def load_tickets(path: Path) -> dict[int, str]:
     tickets: dict[int, str] = {}
     for entry in payload:
         number = int(entry["number"])
-        state = str(entry.get("state", "OPEN")).upper()
-        tickets[number] = "OPEN" if state == "OPEN" else "CLOSED"
+        if "state" not in entry:
+            raise ValueError(f"{path}: ticket #{number} has no 'state' (refusing to assume OPEN)")
+        state = str(entry["state"]).upper()
+        if state not in ("OPEN", "CLOSED"):
+            raise ValueError(f"{path}: ticket #{number} has state {state!r}, expected OPEN or CLOSED")
+        tickets[number] = state
     return tickets
 
 
-def fetch_tickets(numbers: set[int]) -> dict[int, TicketState]:
+def fetch_tickets(numbers: set[int], *, cwd: Path | None = None) -> dict[int, TicketState]:
     """Look tickets up through ``gh``.
 
     Returns:
@@ -234,12 +246,17 @@ def fetch_tickets(numbers: set[int]) -> dict[int, TicketState]:
     """
     resolved: dict[int, TicketState] = {}
     for number in sorted(numbers):
-        result = subprocess.run(
-            ["gh", "issue", "view", str(number), "--json", "state"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        try:
+            result = subprocess.run(
+                ["gh", "issue", "view", str(number), "--json", "state"],
+                capture_output=True,
+                text=True,
+                check=False,
+                cwd=str(cwd) if cwd else None,
+            )
+        except OSError as exc:  # gh not on PATH, or not executable
+            resolved[number] = TicketState("UNKNOWN", f"could not run gh: {exc}")
+            continue
         if result.returncode != 0:
             message = (result.stderr or result.stdout).strip().splitlines()
             first = message[0] if message else f"gh exited {result.returncode}"
@@ -328,10 +345,15 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         commits = commits_in_range(base, args.head, cwd=args.repo)
-    except GitError as exc:
+    except EmptyRangeError as exc:
         if args.allow_empty:
-            print(f"nothing to check ({exc})")
+            empty = Report(base=base, head=args.head)
+            print(json.dumps(empty.as_dict(), indent=2) if args.json else f"nothing to check ({exc})")
             return 0
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except GitError as exc:
+        # A bad ref, a missing object or a corrupt repository must never be waved through.
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
@@ -343,7 +365,7 @@ def main(argv: list[str] | None = None) -> int:
             for number in numbers
         }
     else:
-        tickets = fetch_tickets(numbers)
+        tickets = fetch_tickets(numbers, cwd=args.repo)
 
     report = check_commits(commits, tickets=tickets, base=base, head=args.head)
 

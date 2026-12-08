@@ -37,20 +37,35 @@ jobs:
           enable-cache: true
       - name: Refuse direct commits to main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
-          subject="$(git log -1 --pretty=%s)"
-          if [[ "$subject" != Merge\ pull\ request\ \#* ]]; then
-            echo "::error::main only accepts PR merges. Got: $subject"
+          # Structure first: a direct commit has one parent. A subject line is trivially spoofable, so it
+          # is not evidence of anything.
+          parents="$(git rev-list --no-walk --parents -1 "$HEAD_SHA" | wc -w)"
+          if [[ "$parents" -lt 3 ]]; then
+            echo "::error::$HEAD_SHA has $((parents - 1)) parent(s): main only accepts PR merges."
             echo "Open a branch and a pull request instead: see CONTRIBUTING.md."
+            exit 1
+          fi
+          # And confirm GitHub itself associates a merged PR with it, which a local `git merge --no-ff`
+          # cannot fake.
+          prs="$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/pulls" --jq 'length')"
+          if [[ "${prs:-0}" -lt 1 ]]; then
+            echo "::error::$HEAD_SHA is a merge commit with no associated pull request."
             exit 1
           fi
       - name: Every commit names an open ticket
         if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
+          # The ref goes through `env`, never interpolated into the script: a branch name containing
+          # shell metacharacters would otherwise execute here.
           uv sync --extra dev
-          uv run python tools/check_commit_tickets.py --base "origin/${{ github.base_ref }}" --head HEAD
+          uv run python tools/check_commit_tickets.py --base "origin/${BASE_REF}" --head HEAD
 
   # One fast job for every static gate: the spec ladder, provenance, and lint.
   # They share one sync, so the PR has one place that says "the invariants hold".

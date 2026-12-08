@@ -44,10 +44,17 @@ def _git(repo: pathlib.Path, *args: str) -> str:
     return result.stdout
 
 
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+
 @pytest.fixture
 def repo(tmp_path: pathlib.Path) -> pathlib.Path:
-    """A repository with one base commit, ready for the test's own commits."""
+    """A repository with one base commit, the tracked tooling, and room for the test's own commits."""
     _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "check_commit_tickets.py").write_text(
+        (REPO_ROOT / "tools" / "check_commit_tickets.py").read_text()
+    )
     (tmp_path / "file.txt").write_text("base\n")
     _git(tmp_path, "add", ".")
     _git(tmp_path, "commit", "-q", "-m", "chore: base", "-m", "Refs: #1")
@@ -121,16 +128,18 @@ def test_several_tickets_in_one_message_are_all_checked(repo: pathlib.Path):
 
 
 def test_a_merge_commit_is_exempt(repo: pathlib.Path):
-    """A merge *is* the PR path, so it carries no ticket of its own."""
+    """A merge *is* the PR path, so it carries no ticket of its own — and the branch commits still must."""
     _git(repo, "checkout", "-q", "-b", "feature")
     _commit(repo, "feat: work\n\nRefs: #33", filename="feature.txt")
     _git(repo, "checkout", "-q", "main")
-    _commit(repo, "docs: readme", filename="readme.md")
-    merge = _git(repo, "merge", "--no-ff", "-m", "Merge branch 'feature'", "feature").strip()
-    commits = commits_in_range("HEAD~2", "HEAD", cwd=repo)
-    report = check_commits(commits, tickets={33: "OPEN"})
-    assert report.skipped_merges >= 1
-    assert all(c.sha != merge for c in report.checked)
+    _commit(repo, "docs: readme\n\nRefs: #33", filename="readme.md")
+    # ``git merge`` prints prose; the sha has to be read separately or the assertion is vacuous.
+    _git(repo, "merge", "--no-ff", "-m", "Merge branch 'feature'", "feature")
+    merge = _git(repo, "rev-parse", "HEAD").strip()
+    report = check_commits(commits_in_range("HEAD~2", "HEAD", cwd=repo), tickets={33: "OPEN"})
+    assert report.skipped_merges == 1
+    assert all(commit.sha != merge for commit in report.checked)
+    assert report.ok, report.violations
 
 
 def test_the_report_renders_one_line_per_violation(repo: pathlib.Path):
@@ -216,20 +225,143 @@ def test_keyword_form_wins_and_is_deduplicated():
 # ---------------------------------------------------------------------------------------------
 
 
-def test_the_pre_push_hook_refuses_a_push_to_main():
-    """The hook is the enforcement that travels with the clone; a comment cannot be trusted."""
-    hook = pathlib.Path(__file__).resolve().parents[2] / ".githooks" / "pre-push"
-    text = hook.read_text()
-    assert "refs/heads/main" in text
-    assert "PARETO_HOOK_BYPASS" in text, "an escape hatch must exist and be loud"
-    assert "check_commit_tickets.py" in text
-    assert hook.stat().st_mode & 0o111, "the hook must be executable in the repository"
+HOOK = pathlib.Path(__file__).resolve().parents[2] / ".githooks" / "pre-push"
+INSTALLER = pathlib.Path(__file__).resolve().parents[2] / "tools" / "install_git_hooks.sh"
+ZERO = "0" * 40
 
 
-def test_the_hook_is_installed_by_a_script_that_sets_core_hookspath():
-    installer = pathlib.Path(__file__).resolve().parents[2] / "tools" / "install_git_hooks.sh"
-    text = installer.read_text()
-    assert "core.hooksPath .githooks" in text
+def _run_hook(repo: pathlib.Path, stdin: str, **env_overrides: str) -> subprocess.CompletedProcess:
+    """Execute the hook as git would: argv=remote, stdin=``<local ref> <sha> <remote ref> <sha>``."""
+    env = {
+        "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+        "HOME": str(repo),
+        "PARETO_HOOK_SKIP_TESTS": "1",  # the ruff/pytest stage is covered by the suite running right now
+        **env_overrides,
+    }
+    return subprocess.run(
+        ["bash", str(HOOK), "origin"], cwd=repo, input=stdin, capture_output=True, text=True,
+        check=False, env=env, timeout=180,
+    )
+
+
+def test_the_hook_refuses_a_push_to_main(repo: pathlib.Path):
+    """Executed, not grepped: a bash syntax error or a commented-out check must fail this test."""
+    sha = _git(repo, "rev-parse", "HEAD").strip()
+    result = _run_hook(repo, f"refs/heads/main {sha} refs/heads/main {ZERO}\n")
+    assert result.returncode == 1
+    output = result.stderr + result.stdout
+    assert "refused" in output.lower()
+    assert "main" in output
+    # The refusal must teach the sanctioned path, not just say no.
+    assert "git checkout -b" in output and "pull request" in output.lower()
+
+
+def test_the_hook_refuses_master_and_release_branches_too(repo: pathlib.Path):
+    sha = _git(repo, "rev-parse", "HEAD").strip()
+    for branch in ("refs/heads/master", "refs/heads/release/1.0"):
+        result = _run_hook(repo, f"{branch} {sha} {branch} {ZERO}\n")
+        assert result.returncode == 1, branch
+
+
+def test_the_hook_runs_the_checker_and_names_the_ticket_it_could_not_verify(repo: pathlib.Path):
+    """A feature branch reaches the checker; the fixture repo is not on GitHub, so the lookup is blind.
+
+    The point of the assertion is that the refusal comes from the checker with the ticket number in it —
+    a bash error or a missing tool would produce neither.
+    """
+    _git(repo, "checkout", "-q", "-b", "feat/ok")
+    sha = _commit(repo, "feat: work\n\nRefs: #1")
+    result = _run_hook(repo, f"refs/heads/feat/ok {sha} refs/heads/feat/ok {ZERO}\n")
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "#1" in output
+    assert "unknown_ticket" in output or "could not read" in output
+
+
+def test_the_hook_refuses_a_commit_that_names_no_ticket(repo: pathlib.Path):
+    _git(repo, "checkout", "-q", "-b", "feat/unticketed")
+    sha = _commit(repo, "feat: work with no ticket")
+    result = _run_hook(repo, f"refs/heads/feat/unticketed {sha} refs/heads/feat/unticketed {ZERO}\n")
+    assert result.returncode == 1
+    assert "no_ticket" in result.stdout
+
+
+def test_the_hook_ignores_a_branch_deletion(repo: pathlib.Path):
+    """Routine cleanup must not pay for a lint and a test run — that is what pushes people to the bypass."""
+    result = _run_hook(repo, f"(delete) {ZERO} refs/heads/gone {_git(repo, 'rev-parse', 'HEAD').strip()}\n")
+    assert result.returncode == 0
+    assert "only deletions" in result.stdout
+
+
+def test_the_bypass_is_loud_and_only_on_an_explicit_variable(repo: pathlib.Path):
+    sha = _git(repo, "rev-parse", "HEAD").strip()
+    result = _run_hook(repo, f"refs/heads/main {sha} refs/heads/main {ZERO}\n", PARETO_HOOK_BYPASS="1")
+    assert result.returncode == 0
+    assert "WARNING" in result.stderr
+
+
+def test_the_installer_points_the_clone_at_the_tracked_hooks(repo: pathlib.Path):
+    hooks_dir = repo / ".githooks"
+    hooks_dir.mkdir()
+    (hooks_dir / "pre-push").write_text(HOOK.read_text())
+    result = subprocess.run(
+        ["bash", str(INSTALLER)], cwd=repo, capture_output=True, text=True, check=False,
+        env={"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "HOME": str(repo)},
+    )
+    assert result.returncode == 0, result.stderr
+    configured = _git(repo, "config", "--get", "core.hooksPath").strip()
+    assert configured == ".githooks"
+
+def test_the_hook_and_installer_are_executable_in_the_repository():
+    assert HOOK.stat().st_mode & 0o111
+    assert INSTALLER.stat().st_mode & 0o111
+
+
+def test_fetch_tickets_reports_a_403_as_a_permission_problem(monkeypatch: pytest.MonkeyPatch):
+    """The failure that actually happened in CI: the token could not read the issue."""
+    import subprocess as sp
+
+    from tools.check_commit_tickets import fetch_tickets
+
+    def _fake(*args, **kwargs):
+        return sp.CompletedProcess(
+            args=[], returncode=1, stdout="", stderr="gh: HTTP 403: Resource not accessible"
+        )
+
+    monkeypatch.setattr(sp, "run", _fake)
+    states = fetch_tickets({33})
+    assert states[33].state == "UNKNOWN"
+    assert "issues: read" in states[33].detail
+
+
+def test_fetch_tickets_handles_gh_being_absent(monkeypatch: pytest.MonkeyPatch):
+    import subprocess as sp
+
+    from tools.check_commit_tickets import fetch_tickets
+
+    def _boom(*args, **kwargs):
+        raise FileNotFoundError("gh: not found")
+
+    monkeypatch.setattr(sp, "run", _boom)
+    states = fetch_tickets({33})
+    assert states[33].state == "UNKNOWN"
+    assert "could not run gh" in states[33].detail
+
+
+def test_fetch_tickets_passes_the_repo_through(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path):
+    import subprocess as sp
+
+    from tools.check_commit_tickets import fetch_tickets
+
+    seen: dict[str, object] = {}
+
+    def _fake(*args, **kwargs):
+        seen.update(kwargs)
+        return sp.CompletedProcess(args=[], returncode=0, stdout='{"state": "OPEN"}', stderr="")
+
+    monkeypatch.setattr(sp, "run", _fake)
+    assert fetch_tickets({33}, cwd=tmp_path)[33].state == "OPEN"
+    assert seen["cwd"] == str(tmp_path)
 
 
 def test_a_lookup_failure_is_reported_as_a_lookup_failure(tmp_path: pathlib.Path):
@@ -249,12 +381,34 @@ def test_a_lookup_failure_is_reported_as_a_lookup_failure(tmp_path: pathlib.Path
     assert "issues: read" in report.violations[0].detail
 
 
-def test_a_missing_ticket_entry_names_the_file_it_came_from(tmp_path: pathlib.Path):
+def test_a_ticket_missing_from_the_supplied_file_is_named(
+    repo: pathlib.Path, tmp_path: pathlib.Path, capsys
+):
+    """Drives ``main()`` rather than rebuilding its dict: the real path is what has to be covered."""
+    _commit(repo, "feat: x\n\nRefs: #7")
     tickets = _tickets(tmp_path, {1: "OPEN"})
-    commit = Commit(sha="a" * 40, subject="feat: x", body="Refs: #7", parents=("b" * 40,))
-    from tools.check_commit_tickets import TicketState, load_tickets
+    code = main(
+        ["--base", "HEAD~1", "--head", "HEAD", "--tickets", str(tickets), "--repo", str(repo)]
+    )
+    assert code == 1
+    assert "is not in" in capsys.readouterr().out
 
-    known = load_tickets(tickets)
-    staged = {n: known.get(n, TicketState("UNKNOWN", f"#{n} is not in {tickets}")) for n in (7,)}
-    report = check_commits([commit], tickets=staged)
-    assert str(tickets) in report.violations[0].detail
+
+def test_a_ticket_file_entry_without_a_state_is_refused(tmp_path: pathlib.Path):
+    """Silently treating a missing state as OPEN is the "no silent defaults" violation."""
+    path = tmp_path / "t.json"
+    path.write_text(json.dumps([{"number": 5}]))
+    with pytest.raises(ValueError, match="no 'state'"):
+        load_tickets(path)
+
+
+def test_allow_empty_does_not_excuse_a_bad_ref(repo: pathlib.Path):
+    """The blocker: ``--allow-empty`` used to swallow every git error, so a bad base passed silently."""
+    assert main(["--base", "no-such-ref", "--head", "HEAD", "--allow-empty", "--repo", str(repo)]) == 2
+
+
+def test_allow_empty_with_json_stays_machine_readable(repo: pathlib.Path, capsys):
+    code = main(["--base", "HEAD", "--head", "HEAD", "--allow-empty", "--json", "--repo", str(repo)])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True and payload["checked"] == 0
