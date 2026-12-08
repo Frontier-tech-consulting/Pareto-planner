@@ -23,6 +23,7 @@ Usage::
     uv run python tools/check_commit_tickets.py                     # merge-base(origin/main)..HEAD
     uv run python tools/check_commit_tickets.py --base origin/main  # explicit base
     uv run python tools/check_commit_tickets.py --tickets tickets.json --json
+    uv run python tools/check_commit_tickets.py --base 6eaf543 --allow-closed   # audit merged history
 
 Exit codes: ``0`` every commit passes, ``1`` violations, ``2`` usage error (bad ref, empty range).
 """
@@ -149,6 +150,8 @@ class Report:
         checked: Commits that were examined (merges excluded).
         skipped_merges: Merge commits that were exempted.
         violations: Everything that failed.
+        tolerated_closures: Commits whose ticket is closed and which ``--allow-closed`` waived, so an audit
+            can show exactly what it passed over instead of silently succeeding.
     """
 
     base: str
@@ -156,6 +159,7 @@ class Report:
     checked: tuple[Commit, ...] = ()
     skipped_merges: int = 0
     violations: list[Violation] = field(default_factory=list)
+    tolerated_closures: list[Violation] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -171,6 +175,7 @@ class Report:
             "skipped_merges": self.skipped_merges,
             "ok": self.ok,
             "violations": [violation.__dict__ for violation in self.violations],
+            "tolerated_closures": [item.__dict__ for item in self.tolerated_closures],
         }
 
 
@@ -280,6 +285,7 @@ def check_commits(
     tickets: dict[int, str | TicketState],
     base: str = "",
     head: str = "",
+    allow_closed: bool = False,
 ) -> Report:
     """Apply the three rules to every non-merge commit.
 
@@ -288,6 +294,9 @@ def check_commits(
         tickets: ``{number: state}`` for the tickets that were resolved.
         base: Recorded on the report.
         head: Recorded on the report.
+        allow_closed: Tolerate a **closed** ticket as a note. For auditing merged history, where the commit
+            that closed the ticket necessarily names a now-closed one. An unknown ticket is still a
+            violation: the flag excuses closure, not fabrication.
 
     Returns:
         A :class:`Report`; ``report.ok`` is ``True`` when nothing was refused.
@@ -318,9 +327,11 @@ def check_commits(
                     Violation(commit.sha, "unknown_ticket", detail or f"#{number} does not exist")
                 )
             elif state != "OPEN":
-                report.violations.append(
-                    Violation(commit.sha, "closed_ticket", f"#{number} is {state.lower()}")
-                )
+                violation = Violation(commit.sha, "closed_ticket", f"#{number} is {state.lower()}")
+                if allow_closed:
+                    report.tolerated_closures.append(violation)
+                else:
+                    report.violations.append(violation)
     report.checked = tuple(checked)
     return report
 
@@ -342,6 +353,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--head", default="HEAD", help="head ref (default: HEAD)")
     parser.add_argument("--tickets", type=Path, default=None, help="JSON file of issues (offline mode)")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
+    parser.add_argument(
+        "--allow-closed",
+        action="store_true",
+        help="audit mode: tolerate a closed ticket (the commit that closed it names one); "
+        "an unknown ticket is still a violation",
+    )
     parser.add_argument("--allow-empty", action="store_true", help="tolerate an empty range")
     parser.add_argument("--repo", type=Path, default=None, help="repository to inspect (default: cwd)")
     parser.add_argument(
@@ -400,7 +417,9 @@ def main(argv: list[str] | None = None) -> int:
     else:
         tickets = fetch_tickets(numbers, cwd=args.repo)
 
-    report = check_commits(commits, tickets=tickets, base=base, head=args.head)
+    report = check_commits(
+        commits, tickets=tickets, base=base, head=args.head, allow_closed=args.allow_closed
+    )
 
     if args.json:
         print(json.dumps(report.as_dict(), indent=2))
@@ -411,6 +430,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         for violation in report.violations:
             print(f"  {violation.describe()}")
+        if report.tolerated_closures:
+            print(f"  ({len(report.tolerated_closures)} closure(s) tolerated by --allow-closed)")
     return 0 if report.ok else 1
 
 

@@ -471,3 +471,51 @@ def test_require_merge_exits_zero_for_a_merge(repo: pathlib.Path):
     _git(repo, "merge", "--no-ff", "-m", "Merge branch 'feature'", "feature")
     sha = _git(repo, "rev-parse", "HEAD").strip()
     assert main(["--require-merge", sha, "--repo", str(repo)]) == 0
+
+
+# --- audit mode: a merged range necessarily names tickets that have since closed ----------------
+
+
+def test_a_closed_ticket_is_refused_by_default(repo: pathlib.Path, tmp_path: pathlib.Path, capsys):
+    _commit(repo, "feat: closes it\n\nRefs: #31")
+    tickets = _tickets(tmp_path, {31: "CLOSED"})
+    code = main(["--base", "HEAD~1", "--head", "HEAD", "--tickets", str(tickets), "--repo", str(repo)])
+    assert code == 1
+    assert "closed_ticket" in capsys.readouterr().out
+
+
+def test_allow_closed_tolerates_it_and_says_so(repo: pathlib.Path, tmp_path: pathlib.Path, capsys):
+    """Auditing merged history: the commit that closed #31 is the reason #31 is closed."""
+    _commit(repo, "feat: closes it\n\nRefs: #31")
+    tickets = _tickets(tmp_path, {31: "CLOSED"})
+    code = main(
+        ["--base", "HEAD~1", "--head", "HEAD", "--tickets", str(tickets), "--repo", str(repo),
+         "--allow-closed"]
+    )
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "tolerated" in out
+
+
+def test_allow_closed_still_refuses_an_unknown_ticket(repo: pathlib.Path, tmp_path: pathlib.Path):
+    """The flag excuses closure, not fabrication."""
+    _commit(repo, "feat: x\n\nRefs: #9999")
+    tickets = _tickets(tmp_path, {1: "OPEN"})
+    code = main(
+        ["--base", "HEAD~1", "--head", "HEAD", "--tickets", str(tickets), "--repo", str(repo),
+         "--allow-closed"]
+    )
+    assert code == 1
+
+
+def test_allow_closed_is_reported_in_json(repo: pathlib.Path, tmp_path: pathlib.Path, capsys):
+    _commit(repo, "feat: closes it\n\nRefs: #31")
+    tickets = _tickets(tmp_path, {31: "CLOSED"})
+    code = main(
+        ["--base", "HEAD~1", "--head", "HEAD", "--tickets", str(tickets), "--repo", str(repo),
+         "--allow-closed", "--json"]
+    )
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True
+    assert payload["tolerated_closures"][0]["reason"] == "closed_ticket"
