@@ -60,9 +60,12 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
+          # The ref goes through `env`, never interpolated into the script: a branch name containing
+          # shell metacharacters would otherwise execute here.
           uv sync --extra dev
-          uv run python tools/check_commit_tickets.py --base "origin/${{ github.base_ref }}" --head HEAD
+          uv run python tools/check_commit_tickets.py --base "origin/${BASE_REF}" --head HEAD
 
   # One fast job for every static gate: the spec ladder, provenance, and lint.
   # They share one sync, so the PR has one place that says "the invariants hold".
