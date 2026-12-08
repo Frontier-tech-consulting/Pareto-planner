@@ -228,7 +228,7 @@ def load_tickets(path: Path) -> dict[int, str]:
     return tickets
 
 
-def fetch_tickets(numbers: set[int]) -> dict[int, TicketState]:
+def fetch_tickets(numbers: set[int], *, cwd: Path | None = None) -> dict[int, TicketState]:
     """Look tickets up through ``gh``.
 
     Returns:
@@ -238,12 +238,17 @@ def fetch_tickets(numbers: set[int]) -> dict[int, TicketState]:
     """
     resolved: dict[int, TicketState] = {}
     for number in sorted(numbers):
-        result = subprocess.run(
-            ["gh", "issue", "view", str(number), "--json", "state"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        try:
+            result = subprocess.run(
+                ["gh", "issue", "view", str(number), "--json", "state"],
+                capture_output=True,
+                text=True,
+                check=False,
+                cwd=str(cwd) if cwd else None,
+            )
+        except OSError as exc:  # gh not on PATH, or not executable
+            resolved[number] = TicketState("UNKNOWN", f"could not run gh: {exc}")
+            continue
         if result.returncode != 0:
             message = (result.stderr or result.stdout).strip().splitlines()
             first = message[0] if message else f"gh exited {result.returncode}"
@@ -351,7 +356,7 @@ def main(argv: list[str] | None = None) -> int:
             for number in numbers
         }
     else:
-        tickets = fetch_tickets(numbers)
+        tickets = fetch_tickets(numbers, cwd=args.repo)
 
     report = check_commits(commits, tickets=tickets, base=base, head=args.head)
 

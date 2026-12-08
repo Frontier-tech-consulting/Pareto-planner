@@ -245,6 +245,36 @@ def test_the_hook_is_installed_by_a_script_that_sets_core_hookspath():
     assert "core.hooksPath .githooks" in text
 
 
+def test_fetch_tickets_passes_the_repo_through(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path):
+    import subprocess as sp
+
+    from tools.check_commit_tickets import fetch_tickets
+
+    seen: dict[str, object] = {}
+
+    def _fake(*args, **kwargs):
+        seen.update(kwargs)
+        return sp.CompletedProcess(args=[], returncode=0, stdout='{"state": "OPEN"}', stderr="")
+
+    monkeypatch.setattr(sp, "run", _fake)
+    assert fetch_tickets({33}, cwd=tmp_path)[33].state == "OPEN"
+    assert seen["cwd"] == str(tmp_path)
+
+
+def test_fetch_tickets_handles_gh_being_absent(monkeypatch: pytest.MonkeyPatch):
+    import subprocess as sp
+
+    from tools.check_commit_tickets import fetch_tickets
+
+    def _boom(*args, **kwargs):
+        raise FileNotFoundError("gh: not found")
+
+    monkeypatch.setattr(sp, "run", _boom)
+    states = fetch_tickets({33})
+    assert states[33].state == "UNKNOWN"
+    assert "could not run gh" in states[33].detail
+
+
 def test_a_lookup_failure_is_reported_as_a_lookup_failure(tmp_path: pathlib.Path):
     """A 403 from a workflow token without ``issues: read`` is not "this ticket does not exist".
 
