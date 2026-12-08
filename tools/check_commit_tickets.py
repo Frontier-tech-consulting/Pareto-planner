@@ -223,8 +223,12 @@ def load_tickets(path: Path) -> dict[int, str]:
     tickets: dict[int, str] = {}
     for entry in payload:
         number = int(entry["number"])
-        state = str(entry.get("state", "OPEN")).upper()
-        tickets[number] = "OPEN" if state == "OPEN" else "CLOSED"
+        if "state" not in entry:
+            raise ValueError(f"{path}: ticket #{number} has no 'state' (refusing to assume OPEN)")
+        state = str(entry["state"]).upper()
+        if state not in ("OPEN", "CLOSED"):
+            raise ValueError(f"{path}: ticket #{number} has state {state!r}, expected OPEN or CLOSED")
+        tickets[number] = state
     return tickets
 
 

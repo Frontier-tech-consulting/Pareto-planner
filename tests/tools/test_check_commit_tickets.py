@@ -209,6 +209,14 @@ def test_load_tickets_normalises_states(tmp_path: pathlib.Path):
     assert load_tickets(path) == {1: "OPEN", 2: "CLOSED"}
 
 
+def test_a_ticket_file_entry_without_a_state_is_refused(tmp_path: pathlib.Path):
+    """Silently treating a missing state as OPEN is the "no silent defaults" violation."""
+    path = tmp_path / "t.json"
+    path.write_text(json.dumps([{"number": 5}]))
+    with pytest.raises(ValueError, match="no 'state'"):
+        load_tickets(path)
+
+
 def test_a_bare_ticket_number_still_counts():
     """Demanding a keyword only teaches people to type a fake one."""
     commit = Commit(sha="a" * 40, subject="feat: x", body="#42 motivated this", parents=("b" * 40,))
