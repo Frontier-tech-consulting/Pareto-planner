@@ -325,6 +325,16 @@ def check_commits(
     return report
 
 
+def is_merge_commit(sha: str, *, cwd: Path | None = None) -> bool:
+    """Whether ``sha`` has two or more parents — the structural half of "main only accepts PR merges".
+
+    Exposed as a function so the rule can be tested without a GitHub event: the CI guard's second half (an
+    associated merged PR) needs the API, but "is this commit a merge at all" does not.
+    """
+    parents = _git("rev-list", "--no-walk", "--parents", "-1", sha, cwd=cwd).split()
+    return len(parents) >= 3  # the first token is the commit itself
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the checker as a command line tool."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -334,7 +344,29 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     parser.add_argument("--allow-empty", action="store_true", help="tolerate an empty range")
     parser.add_argument("--repo", type=Path, default=None, help="repository to inspect (default: cwd)")
+    parser.add_argument(
+        "--require-merge",
+        metavar="SHA",
+        default=None,
+        help="fail (exit 1) unless SHA is a merge commit; used by the CI main-branch guard",
+    )
     args = parser.parse_args(argv)
+
+    if args.require_merge is not None:
+        try:
+            merged = is_merge_commit(args.require_merge, cwd=args.repo)
+        except GitError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if not merged:
+            print(
+                f"{args.require_merge} is not a merge commit: main only accepts PR merges",
+                file=sys.stderr,
+            )
+            return 1
+        if not args.base:
+            print(f"{args.require_merge} is a merge commit")
+            return 0
 
     base = args.base
     if not base:
