@@ -16,6 +16,7 @@ Guarantees:
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import get_args
 
 from paretoplanner.environments import EdgeEnvironment, Environment, RackEnvironment
@@ -119,6 +120,53 @@ def _build_cost(
     )
 
 
+@dataclass(frozen=True)
+class CandidateOutcome:
+    """What happened to one candidate node in the environment.
+
+    A frontier with gaps and no explanation is unusable: an operator cannot tell "this GPU is too slow" from
+    "the arrival rate is above what the queue can take". Every candidate therefore reports whether it produced
+    a record and, when it did not, the reason the engine already computed.
+
+    Attributes:
+        target_key: Preset key of the hardware.
+        backend_key: Runtime backend on that node.
+        quant: Quantisation identifier, as declared (``fp16`` when none was).
+        evaluated: Whether a record was emitted.
+        reason: Why it was skipped — ``incompatible_triple``, the roofline's own ``infeasible_reason``, or an
+            empty string when evaluated.
+    """
+
+    target_key: str
+    backend_key: str
+    quant: str
+    evaluated: bool
+    reason: str = ""
+
+    def describe(self) -> str:
+        """One-line audit string."""
+        state = "evaluated" if self.evaluated else f"skipped: {self.reason}"
+        return f"{self.target_key} + {self.backend_key} @ {self.quant}: {state}"
+
+
+@dataclass(frozen=True)
+class SimulationOutcome:
+    """Records plus the per-candidate verdicts that produced them.
+
+    Attributes:
+        records: The evidence records the frontier is built from.
+        candidates: One outcome per node considered, in environment order.
+    """
+
+    records: tuple[EvidenceRecord, ...]
+    candidates: tuple[CandidateOutcome, ...]
+
+    @property
+    def skipped(self) -> tuple[CandidateOutcome, ...]:
+        """Candidates that produced no record."""
+        return tuple(candidate for candidate in self.candidates if not candidate.evaluated)
+
+
 def simulate(
     workload: WorkloadSpec,
     environment: Environment,
@@ -131,6 +179,35 @@ def simulate(
     For ``RackEnvironment`` with >1 distinct node class, also emits one
     stage-level disaggregated Prefill/Decode partition record.
     """
+    return list(
+        simulate_with_diagnostics(
+            workload, environment, store=store, calibration_records=calibration_records
+        ).records
+    )
+
+
+def simulate_with_diagnostics(
+    workload: WorkloadSpec,
+    environment: Environment,
+    *,
+    store: EvidenceStore | None = None,
+    calibration_records: Sequence[EvidenceRecord] = (),
+) -> SimulationOutcome:
+    """Project ``workload`` onto ``environment``, reporting why each candidate was dropped.
+
+    Same computation as :func:`simulate`; the only difference is that a skipped node is recorded instead of
+    disappearing. Callers that want just the records use :func:`simulate`.
+
+    Args:
+        workload: The traffic to price.
+        environment: The hardware to price it on.
+        store: Optional evidence store to consult.
+        calibration_records: Records used to calibrate efficiencies.
+
+    Returns:
+        A :class:`SimulationOutcome` with the records and one outcome per candidate node.
+    """
+    candidates: list[CandidateOutcome] = []
     arch = resolve_model_arch(workload)
     prompt_tokens = int(
         (workload.traffic.input_tokens_min + workload.traffic.input_tokens_max) // 2
@@ -147,6 +224,15 @@ def simulate(
             quant = node.quant or QuantId.FP16
             verdict = resolve(target, backend, quant)
             if not verdict.compatible:
+                candidates.append(
+                    CandidateOutcome(
+                        target_key=target.key,
+                        backend_key=backend.key,
+                        quant=quant.value,
+                        evaluated=False,
+                        reason=f"incompatible_triple: {getattr(verdict, 'reason', 'rejected')}",
+                    )
+                )
                 continue
 
             cal = calibrate_efficiencies(
@@ -173,6 +259,15 @@ def simulate(
                 decode_efficiency=eff.decode_efficiency,
             )
             if not res.feasible or res.decode_tok_s_per_device is None:
+                candidates.append(
+                    CandidateOutcome(
+                        target_key=target.key,
+                        backend_key=backend.key,
+                        quant=quant.value,
+                        evaluated=False,
+                        reason=str(getattr(res, "infeasible_reason", "") or "infeasible"),
+                    )
+                )
                 continue
 
             qf = get_quant_format(quant)
@@ -255,6 +350,14 @@ def simulate(
                 ),
             )
             records.append(rec)
+            candidates.append(
+                CandidateOutcome(
+                    target_key=target.key,
+                    backend_key=backend.key,
+                    quant=quant.value,
+                    evaluated=True,
+                )
+            )
 
         # Emit one disaggregated P/D partition record when multiple node classes exist.
         if len(environment.nodes) > 1:
@@ -360,9 +463,26 @@ def simulate(
                 batch=1,
             )
             if not res.feasible or res.decode_tok_s_per_device is None:
+                candidates.append(
+                    CandidateOutcome(
+                        target_key=target.key,
+                        backend_key=backend.key,
+                        quant=quant.value,
+                        evaluated=False,
+                        reason=str(getattr(res, "infeasible_reason", "") or "infeasible"),
+                    )
+                )
                 continue
             rec_id = deterministic_id(
                 workload.name, environment.name, target.key, backend_key, quant.value
+            )
+            candidates.append(
+                CandidateOutcome(
+                    target_key=target.key,
+                    backend_key=backend_key,
+                    quant=quant.value,
+                    evaluated=True,
+                )
             )
             records.append(
                 EvidenceRecord(
@@ -415,7 +535,7 @@ def simulate(
         for rec in records:
             store.append(rec)
 
-    return records
+    return SimulationOutcome(records=tuple(records), candidates=tuple(candidates))
 
 
 __all__ = [

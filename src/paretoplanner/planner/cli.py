@@ -22,6 +22,8 @@ from paretoplanner.evidence import EvidenceStore
 from paretoplanner.planner.cli_support import CliError
 from paretoplanner.planner.cmd_adapters import render_adapters
 from paretoplanner.planner.cmd_backends import render_backends
+from paretoplanner.planner.cmd_doctor import render_doctor
+from paretoplanner.planner.cmd_simulate import render_simulate
 from paretoplanner.planner.cmd_targets import render_targets
 from paretoplanner.planner.core import PlannerConstraints, amdahl_ceiling, build_plan_dossier
 from paretoplanner.workload import WorkloadSpec
@@ -147,6 +149,35 @@ def build_parser() -> argparse.ArgumentParser:
     )
     plan.add_argument("--out", default=None, help="write the dossier JSON here instead of stdout")
 
+    simulate = sub.add_parser(
+        "simulate",
+        help="price a workload on an environment, reporting every candidate that was skipped",
+        description="Runs the simulator, then prints the candidates it evaluated and dropped, the results, "
+        "and a summary. --out writes the same dossier JSON that `plan` writes.",
+        epilog="example: paretoplanner simulate --workload w.yaml --environment env.yaml --out d.json",
+    )
+    simulate.add_argument("--workload", required=True, help="workload YAML")
+    simulate.add_argument("--environment", required=True, help="environment YAML (rack, edge or hybrid)")
+    simulate.add_argument("--evidence", default=None, help="evidence store used for calibration records")
+    simulate.add_argument("--out", default=None, help="write the dossier JSON here")
+    simulate.add_argument(
+        "--allow-modelled",
+        action="store_true",
+        help="permit a recommendation built on modelled points",
+    )
+    simulate.add_argument("--json", action="store_true", help="machine-readable report")
+
+    doctor = sub.add_parser(
+        "doctor",
+        help="check this installation and the registries it depends on",
+        description="Python, optional extras, credentials, CLIs, git hooks, and target/backend coverage. "
+        "Exit 0 all good, 5 a fatal check failed, 2 usage.",
+        epilog="example: paretoplanner doctor --strict",
+    )
+    doctor.add_argument("--evidence", default=None, help="also check this evidence store")
+    doctor.add_argument("--strict", action="store_true", help="treat warnings as failures")
+    doctor.add_argument("--json", action="store_true", help="machine-readable report")
+
     # --- taxonomy commands: the point is that a reviewer can audit what the planner believes ---------
     targets = sub.add_parser(
         "targets",
@@ -188,6 +219,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 _RENDERERS: dict[str, Any] = {
+    "simulate": render_simulate,
+    "doctor": render_doctor,
     "targets": render_targets,
     "backends": render_backends,
     "adapters": render_adapters,
