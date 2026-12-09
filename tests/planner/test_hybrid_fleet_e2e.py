@@ -17,8 +17,8 @@ from pathlib import Path
 import pytest
 
 from paretoplanner.environments import load_environment
-from paretoplanner.planner.cmd_simulate import run_simulate
 from paretoplanner.planner.cli_support import ExitCode
+from paretoplanner.planner.cmd_simulate import run_simulate
 from paretoplanner.simulate.engine import simulate, simulate_with_diagnostics
 from paretoplanner.workload import WorkloadSpec
 from tests._helpers.paths import EXAMPLES_DIR
