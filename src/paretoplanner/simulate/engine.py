@@ -17,11 +17,15 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import get_args
+from typing import Any, get_args
 
-from paretoplanner.environments import EdgeEnvironment, Environment, RackEnvironment
+from paretoplanner.environments import (
+    EdgeEnvironment,
+    Environment,
+    HybridEnvironment,
+    RackEnvironment,
+)
 from paretoplanner.evidence import (
-    CloudOpexCost,
     Cost,
     DeviceInfo,
     EvidenceRecord,
@@ -67,6 +71,49 @@ def resolve_model_arch(workload: WorkloadSpec) -> ModelArchSpec:
     return MODEL_ARCH_PRESETS["Qwen/Qwen2.5-7B"]
 
 
+#: What an edge device's declared numerics mean for the roofline. Keyed by
+#: ``(weight_dtype, activation_dtype)``; a pair with no entry is refused rather than guessed.
+_EDGE_QUANT_BY_NUMERICS: dict[tuple[str, str], QuantId] = {
+    ("w8", "int8"): QuantId.QNN_W8A8,
+    ("w8", "int16"): QuantId.QNN_W8A8,   # Hexagon A16: the weights are still 8-bit
+    ("w4", "int16"): QuantId.QNN_W4A16,
+    ("w4", "fp16"): QuantId.QNN_W4A16,
+    ("fp16", "fp16"): QuantId.FP16,
+    ("bf16", "bf16"): QuantId.BF16,
+}
+
+
+def _quant_for_edge_device(device: Any, backend_key: str) -> QuantId:
+    """Resolve the quantisation an edge device declared, falling back only where the runtime implies one.
+
+    Args:
+        device: The :class:`~paretoplanner.environments.EdgeDevice`.
+        backend_key: Runtime key on the device.
+
+    Returns:
+        The :class:`QuantId` the roofline should price.
+
+    Raises:
+        ValueError: ``unmapped_edge_numerics`` when the declaration has no roofline mapping — guessing one
+            would silently price a different model than the one that runs.
+    """
+    if backend_key == "mlx":
+        return QuantId.MLX_4BIT_G64
+    numerics = getattr(device, "numerics", None)
+    if numerics is not None:
+        key = (
+            str(getattr(numerics.weight_dtype, "value", numerics.weight_dtype)),
+            str(getattr(numerics.activation_dtype, "value", numerics.activation_dtype)),
+        )
+        if key in _EDGE_QUANT_BY_NUMERICS:
+            return _EDGE_QUANT_BY_NUMERICS[key]
+        raise ValueError(
+            f"unmapped_edge_numerics: {device.target} declares {key[0]} weights / {key[1]} activations; "
+            f"known pairs: {sorted(_EDGE_QUANT_BY_NUMERICS)}"
+        )
+    return QuantId.FP16
+
+
 #: The DeviceInfo vendor vocabulary, derived from the schema so the two cannot
 #: drift. A preset vendor not listed there must be added to ``DeviceInfo.vendor``
 #: before it can be emitted — never silently relabelled. The old fallback mapped
@@ -109,15 +156,12 @@ def _build_cost(
             tokens_per_second=total_tok_s,
         )
         return Cost(model="sovereign_capex", sovereign_capex=capex_block)
-    # Cloud OPEX fallback: zero if no hourly rate is specified on EnvironmentCost.
-    return Cost(
-        model="cloud_opex",
-        cloud_opex=CloudOpexCost(
-            usd_per_hour=0.0,
-            usd_per_1m_tokens=0.0,
-            price_table_version="environment-default",
-        ),
-    )
+    # ``EnvironmentCost`` carries no hourly rate, so a ``cloud_opex`` environment cannot be priced from the
+    # declaration alone. Emitting 0.0 here would make every such record free and dominate every frontier it
+    # entered, so the honest answer is "no cost" — the record is still emitted, and a dossier shows it unpriced.
+    if env.cost.model == "cloud_opex":
+        return None
+    return None
 
 
 @dataclass(frozen=True)
@@ -135,6 +179,8 @@ class CandidateOutcome:
         evaluated: Whether a record was emitted.
         reason: Why it was skipped — ``incompatible_triple``, the roofline's own ``infeasible_reason``, or an
             empty string when evaluated.
+        tier: ``edge`` or ``cloud`` for a hybrid environment, empty otherwise. Without it a combined fleet
+            report cannot say which half of the cascade a row belongs to.
     """
 
     target_key: str
@@ -142,6 +188,7 @@ class CandidateOutcome:
     quant: str
     evaluated: bool
     reason: str = ""
+    tier: str = ""
 
     def describe(self) -> str:
         """One-line audit string."""
@@ -208,6 +255,47 @@ def simulate_with_diagnostics(
         A :class:`SimulationOutcome` with the records and one outcome per candidate node.
     """
     candidates: list[CandidateOutcome] = []
+
+    if isinstance(environment, HybridEnvironment):
+        # A hybrid is two environments and a link. Price each half through this same function rather than
+        # duplicating the roofline path, and tag what came from where — an operator reading a combined fleet
+        # report has to be able to tell a phone row from a datacentre row.
+        records: list[EvidenceRecord] = []
+        for tier, tier_env in (("edge", environment.edge_tier), ("cloud", environment.cloud_tier)):
+            # The cost model is declared on the fleet, so the tiers inherit it — otherwise a hybrid report
+            # shows every row as priceless and no tier comparison is possible.
+            # Only the cloud tier inherits the fleet's cost model: that capex is the datacentre's. A phone
+            # population is priced from its own `cost:` block, or not at all — lending it the GPU capex would
+            # produce a spectacular USD/1M that nobody could act on.
+            priced_tier = (
+                tier_env.model_copy(update={"cost": environment.cost})
+                if tier == "cloud"
+                and environment.cost is not None
+                and getattr(tier_env, "cost", None) is None
+                else tier_env
+            )
+            tier_outcome = simulate_with_diagnostics(
+                workload, priced_tier, store=store, calibration_records=calibration_records
+            )
+            records.extend(
+                record.model_copy(
+                    update={"config": {**(record.config or {}), "cascade_tier": tier}}
+                )
+                for record in tier_outcome.records
+            )
+            candidates.extend(
+                CandidateOutcome(
+                    target_key=candidate.target_key,
+                    backend_key=candidate.backend_key,
+                    quant=candidate.quant,
+                    evaluated=candidate.evaluated,
+                    reason=candidate.reason,
+                    tier=tier,
+                )
+                for candidate in tier_outcome.candidates
+            )
+        return SimulationOutcome(records=tuple(records), candidates=tuple(candidates))
+
     arch = resolve_model_arch(workload)
     prompt_tokens = int(
         (workload.traffic.input_tokens_min + workload.traffic.input_tokens_max) // 2
@@ -451,8 +539,34 @@ def simulate_with_diagnostics(
             try:
                 backend = get_backend(backend_key)
             except KeyError:
+                candidates.append(
+                    CandidateOutcome(
+                        target_key=target.key,
+                        backend_key=backend_key,
+                        quant="-",
+                        evaluated=False,
+                        reason=f"unknown_backend: {backend_key!r}",
+                        tier="edge",
+                    )
+                )
                 continue
-            quant = QuantId.MLX_4BIT_G64 if backend_key == "mlx" else QuantId.FP16
+            # The environment declares its numerics; the engine must price *those*. Hardcoding fp16 priced
+            # an int8 phone as fp16, and the phone was then skipped for lacking an fp16 ceiling — the plan
+            # said "infeasible" when the real fault was that we ignored the declaration.
+            try:
+                quant = _quant_for_edge_device(dev, backend_key)
+            except ValueError as exc:
+                candidates.append(
+                    CandidateOutcome(
+                        target_key=target.key,
+                        backend_key=backend_key,
+                        quant="-",
+                        evaluated=False,
+                        reason=str(exc),
+                        tier="edge",
+                    )
+                )
+                continue
             res = evaluate_roofline(
                 target=target,
                 backend=backend,
@@ -526,6 +640,13 @@ def simulate_with_diagnostics(
                         itl_p95_ms=res.itl_p95_ms,
                         tok_s_per_gpu=res.decode_tok_s_per_device,
                         prefill_tok_s_per_gpu=res.prefill_tok_s_per_device,
+                    ),
+                    # Priced from the device population's own declaration, amortised over `count` handsets.
+                    # An unpriced record is a dash in the report; a fabricated zero would win every frontier.
+                    cost=_build_cost(
+                        environment,
+                        decode_tok_s_per_device=res.decode_tok_s_per_device,
+                        total_devices=max(int(getattr(dev, "count", 1) or 1), 1),
                     ),
                     verdict=Verdict(gate="pass", notes=f"modelled edge {target.key}/{backend_key}"),
                 )
