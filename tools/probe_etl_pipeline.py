@@ -60,7 +60,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--rows", type=int, default=20_000, help="rows to load")
     parser.add_argument("--tokens-per-row", type=int, default=512)
-    parser.add_argument("--text-bytes", type=int, default=64, help="payload size of one row's text")
+    parser.add_argument(
+        "--text-bytes",
+        type=int,
+        default=0,
+        help="payload bytes per row; 0 derives it from --tokens-per-row (4 bytes/token). A payload "
+        "smaller than its token count cannot exist, and the probe refuses it",
+    )
     parser.add_argument("--accelerator-tok-s", type=float, default=0.0,
                         help="optional accelerator token rate, to also report the feeding verdict")
     args = parser.parse_args(argv)
@@ -69,18 +75,23 @@ def main(argv: list[str] | None = None) -> int:
     node = None
     if args.environment is not None:
         node = load_environment(args.environment).data_plane
+        if node is None:
+            print(f"refused: {args.environment} declares no data_plane", file=sys.stderr)
+            return 1
         declared = list(node.pipeline_specs())
         if args.table:
             declared = [s for s in declared if s.table_name == args.table]
-        if declared:
-            spec = declared[0]
-        elif node.pipelines:
+        if not declared:
+            # Falling through to a synthetic declaration here would measure something the environment
+            # never declared, which is worse than refusing.
             print(
-                f"no declared pipeline named {args.table!r}; declared: "
+                f"refused: {args.environment} declares no pipeline"
+                f"{f' named {args.table!r}' if args.table else ''}; declared: "
                 f"{[s.table_name for s in node.pipeline_specs()]}",
                 file=sys.stderr,
             )
             return 1
+        spec = declared[0]
     if spec is None:
         sink_kind = args.sink_kind
         default_format = "parquet" if sink_kind == "filesystem" else "insert_values"
@@ -99,24 +110,58 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    rows = _synthetic_rows(args.rows, args.tokens_per_row, args.text_bytes)
+    if args.accelerator_tok_s < 0:
+        print(
+            f"refused: --accelerator-tok-s must be >= 0, got {args.accelerator_tok_s}",
+            file=sys.stderr,
+        )
+        return 1
+    if args.accelerator_tok_s > 0 and node is None:
+        print(
+            "refused: --accelerator-tok-s needs --environment (the node is the data plane)",
+            file=sys.stderr,
+        )
+        return 1
+    cpus = os.cpu_count()
+    if not cpus:
+        # Per-vCPU figures are meaningless without the count; assuming 1 would silently distort them.
+        print("refused: os.cpu_count() returned None; cannot normalise CPU time", file=sys.stderr)
+        return 1
+    text_bytes = args.text_bytes or args.tokens_per_row * 4  # 4 bytes/token is the usual UTF-8 ratio
+    if text_bytes < args.tokens_per_row:
+        print(
+            f"refused: --text-bytes {text_bytes} cannot hold {args.tokens_per_row} tokens "
+            "(a payload smaller than its token count would inflate the measured token rate)",
+            file=sys.stderr,
+        )
+        return 1
+
+    rows = _synthetic_rows(args.rows, args.tokens_per_row, text_bytes)
     corpus = CorpusSpec(
         name=f"probe-{args.tokens_per_row}",
         rows_required=args.rows,
         tokens_per_row=args.tokens_per_row,
         seq_len_tokens=args.tokens_per_row,
-        bytes_per_row=args.text_bytes,
+        bytes_per_row=text_bytes,
         required_columns=("id", "text", "tokens"),
     )
-    workdir = Path(tempfile.mkdtemp(prefix="pareto-etl-"))
+    with tempfile.TemporaryDirectory(prefix="pareto-etl-") as tmpdir:
+        workdir = Path(tmpdir)
+        return _run_and_report(args, spec, node, rows, corpus, workdir, cpus)
+
+
+def _run_and_report(
+    args: Any,
+    spec: PipelineSpec,
+    node: Any,
+    rows: list[dict[str, Any]],
+    corpus: CorpusSpec,
+    workdir: Path,
+    cpus: int,
+) -> int:
+    """Run the pipeline, print the measured record, and clean up with the temporary directory."""
     try:
-        run = run_etl(
-            spec,
-            rows,
-            workdir=workdir,
-            vcpu_count=os.cpu_count() or 1,
-            corpus=corpus,
-        )
+        run = run_etl(spec, rows, workdir=workdir, vcpu_count=cpus, corpus=corpus)
     except EtlNotEngaged as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1

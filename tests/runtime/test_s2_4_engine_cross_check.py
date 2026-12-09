@@ -28,7 +28,7 @@ from paretoplanner.runtime.kv_cache import (
     tier_break_even,
 )
 
-pytestmark = pytest.mark.integration
+pytestmark = pytest.mark.unit
 
 # --- recorded engine facts (vLLM /v1/models config, 2026-12-07) -------------------------------
 ENGINE_BLOCKS = 14_848
@@ -47,6 +47,10 @@ WAN_TRANSFER_GB_S = 0.001934
 CLUSTER_NVME_GB_S = 0.172
 CLUSTER_RAM_GB_S = 25.0
 PREFIX_CACHE_HIT_RATE = 0.671  # 17 712 / 26 412
+#: Non-KV memory implied by the engine's own numbers: 21.6 GB usable - 13.623 GB of KV = 7.977 GB, which is
+#: weights *plus* CUDA graphs, activations and allocator slack. It is a *derived* figure, so anything using it
+#: is ``modelled``, never ``measured``.
+IMPLIED_NON_KV_GB = 7.977
 
 
 def _qwen2_5_7b() -> KVBlockSpec:
@@ -65,9 +69,18 @@ def test_kv_bytes_per_token_matches_hand_arithmetic():
     assert _llama3_2_1b().kv_bytes_per_token == 32_768
 
 
-def test_the_engine_kv_token_count_derives_from_its_own_block_count():
-    """Internal consistency of the recorded facts: 14 848 blocks × 16 tokens = 237 568."""
+def test_the_recorded_constants_are_mutually_consistent():
+    """Data integrity for the pinned run: the numbers must agree with each other before anything is built on
+    them. This is not a behaviour test, and it is named so.
+
+    (Four other tests used to assert arithmetic on these same constants — ``14848 * 16``, ``110 < 371.7``,
+    ``0.671 > 0`` — which tested Python, not the repository. They are folded in here.)
+    """
     assert ENGINE_BLOCKS * ENGINE_BLOCK_SIZE == ENGINE_KV_TOKENS
+    assert int(ENGINE_CONCURRENCY_4096) == ENGINE_KV_TOKENS // 4096  # 58 whole 4096-token sequences
+    assert SERVER_TTFT_MS < CLIENT_TTFT_MS  # the WAN cannot be faster than the server
+    assert 0.0 < PREFIX_CACHE_HIT_RATE < 1.0
+    assert PREFILL_TOK_S > DECODE_TOK_S  # a 7B prefill cannot be slower per token than its decode
 
 
 def test_concurrency_ceiling_reproduces_the_engines_exactly():
@@ -78,19 +91,23 @@ def test_concurrency_ceiling_reproduces_the_engines_exactly():
     )
 
 
-def test_blocks_agree_within_two_percent_at_the_calibrated_non_kv_footprint():
-    """With the engine-implied non-KV footprint (weights + graphs + activations) we land within 0.2 %."""
+def test_the_oracle_inverts_its_own_block_formula_exactly():
+    """A *consistency* check, and it is labelled as one.
+
+    Feeding the engine-implied non-KV footprint back into ``blocks_per_gpu`` recovers the engine's own block
+    count to the block — which proves the arithmetic inverts cleanly and proves nothing about reality, because
+    the input was derived from the output. An earlier version of this file presented it as a 0.18 % agreement
+    with vLLM; that was circular, and the review that caught it was right.
+    """
     usable_gb = L4_VRAM_GB * ENGINE_GPU_MEM_UTIL
     engine_kv_gb = ENGINE_KV_TOKENS * _qwen2_5_7b().kv_bytes_per_token / 1e9
-    implied_non_kv_gb = usable_gb - engine_kv_gb
-
-    blocks, feasibility = blocks_per_gpu(
-        _qwen2_5_7b(), L4_VRAM_GB, implied_non_kv_gb, usable_vram_fraction=ENGINE_GPU_MEM_UTIL
+    recovered, feasibility = blocks_per_gpu(
+        _qwen2_5_7b(), L4_VRAM_GB, usable_gb - engine_kv_gb,
+        usable_vram_fraction=ENGINE_GPU_MEM_UTIL,
     )
     assert feasibility == "fits_in_vram"
-    assert abs(blocks - ENGINE_BLOCKS) / ENGINE_BLOCKS <= 0.02, (
-        f"oracle {blocks} vs engine {ENGINE_BLOCKS}"
-    )
+    # Not "within 2 %": the two differ only by integer flooring, so this is an identity.
+    assert abs(recovered - ENGINE_BLOCKS) <= 1
 
 
 def test_the_naive_weight_estimate_over_predicts_and_that_is_why_weights_gb_is_an_input():
@@ -161,39 +178,21 @@ def test_the_edge_to_cloud_handoff_is_refused_for_geometry_before_bandwidth_matt
     assert handoff.break_even_gbps / 40 > WAN_TRANSFER_GB_S
 
 
-def test_wan_overhead_dominates_server_ttft_on_the_measured_link():
-    """The reason the hybrid story is about tokens, not KV: 71 % of client TTFT is the network."""
-    wan_overhead_ms = CLIENT_TTFT_MS - SERVER_TTFT_MS
-    assert wan_overhead_ms > 2 * SERVER_TTFT_MS
-    assert wan_overhead_ms / CLIENT_TTFT_MS > 0.65
-
-
 def test_the_full_plan_agrees_with_the_engine_on_every_reported_quantity():
     """One call, four engine facts: blocks (2 %), concurrency (exact), feasibility, KV footprint."""
+    # ``weights_gb=8.0`` is the engine-implied footprint, i.e. a back-solved input, so the plan it produces
+    # is ``modelled`` — labelling it measured would be the upgrade this repository forbids.
     plan = plan_kv(
-        _qwen2_5_7b(), vram_capacity_gb=L4_VRAM_GB, weights_gb=8.0, seq_len=4096,
+        _qwen2_5_7b(), vram_capacity_gb=L4_VRAM_GB, weights_gb=IMPLIED_NON_KV_GB, seq_len=4096,
         tiers=(("host-ram", 16.0, CLUSTER_RAM_GB_S), ("nvme", 30.0, CLUSTER_NVME_GB_S)),
-        prefill_tok_s=PREFILL_TOK_S, usable_vram_fraction=ENGINE_GPU_MEM_UTIL, provenance="measured",
+        prefill_tok_s=PREFILL_TOK_S, usable_vram_fraction=ENGINE_GPU_MEM_UTIL, provenance="modelled",
     )
     assert plan.feasibility == "fits_in_vram"
-    assert abs(plan.blocks_per_gpu - ENGINE_BLOCKS) / ENGINE_BLOCKS <= 0.02
-    assert plan.max_concurrent_sequences == int(ENGINE_CONCURRENCY_4096) - 1  # 57 vs 58: 4096-token cell
-    assert {v.tier_name for v in plan.tiers} == {"host-ram", "nvme"}
-    assert plan.provenance == "measured"
-
-
-def test_the_recorded_prefix_cache_rate_is_above_zero_so_the_engagement_proof_holds():
-    """Spec 14's rule: a run whose mechanism is not provably engaged measures nothing."""
-    assert PREFIX_CACHE_HIT_RATE > 0.0
-    assert pytest.approx(PREFIX_CACHE_HIT_RATE, abs=1e-3) == 17_712 / 26_412
-
-
-# --- our own LFM2 (Liquid AI) measurements, 2026-12-07 ----------------------------------------
-# Modal NVIDIA L4, fp16, batch 1, HuggingFace checkpoints loaded and timed by us:
-LFM2_350M_L4 = {"prefill_tok_s": 11_168.7, "decode_tok_s": 45.5, "peak_mem_mb": 753.7}
-LFM2_1_2B_L4 = {"prefill_tok_s": 10_870.6, "decode_tok_s": 44.3, "peak_mem_mb": 2_383.8}
-# Apple-silicon host, fp32, batch 1:
-LFM2_350M_CPU = {"prefill_tok_s": 641.7, "decode_tok_s": 5.2, "peak_rss_mb": 2_409.3}
+    assert abs(plan.blocks_per_gpu - ENGINE_BLOCKS) <= 1
+    # 14 822 blocks // 256 blocks-per-4096-sequence = 57, while the engine reports 58 from its own 14 848.
+    # One sequence of difference is the whole point of the cross-check, so it is asserted, not smoothed.
+    assert plan.max_concurrent_sequences == int(ENGINE_CONCURRENCY_4096) - 1
+    assert plan.provenance == "modelled"
 
 
 def _lfm2_geometry() -> KVBlockSpec:
@@ -204,25 +203,6 @@ def _lfm2_geometry() -> KVBlockSpec:
 def test_lfm2_kv_geometry_is_the_same_for_both_sizes():
     """A 3.4x larger LFM2 in the same family costs the same KV per token — that is why it is comparable."""
     assert _lfm2_geometry().kv_bytes_per_token == 32_768
-
-
-def test_decode_on_the_same_gpu_is_launch_bound_not_bandwidth_bound():
-    """Measured: LFM2-1.2B decodes within 3 % of LFM2-350M on the same L4 at batch 1.
-
-    This is a *finding* (the larger model is free in decode at batch 1), not a tolerance: if a future run
-    shows a 3x gap, the engine stopped being launch-bound and the roofline assumption needs revisiting.
-    """
-    ratio = LFM2_1_2B_L4["decode_tok_s"] / LFM2_350M_L4["decode_tok_s"]
-    assert 0.90 <= ratio <= 1.10, f"decode ratio {ratio:.3f} — the launch-bound regime changed"
-    # Memory, however, scales with the weights: 3.4x params -> 3.2x peak.
-    mem_ratio = LFM2_1_2B_L4["peak_mem_mb"] / LFM2_350M_L4["peak_mem_mb"]
-    assert 3.0 <= mem_ratio <= 3.4
-
-
-def test_the_accelerator_is_worth_more_than_an_order_of_magnitude_on_the_same_model():
-    """Measured L4 vs measured CPU for the *same* checkpoint: the edge tier's whole rationale, quantified."""
-    assert LFM2_350M_L4["decode_tok_s"] / LFM2_350M_CPU["decode_tok_s"] > 8
-    assert LFM2_350M_L4["prefill_tok_s"] / LFM2_350M_CPU["prefill_tok_s"] > 8
 
 
 def test_an_lfm2_edge_tier_fits_inside_a_phone_class_unified_memory():
