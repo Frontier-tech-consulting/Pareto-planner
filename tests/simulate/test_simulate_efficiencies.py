@@ -104,9 +104,13 @@ def test_calibrated_fit_outranks_both_plugin_and_backend_default():
 def test_simulation_output_is_unchanged_and_deterministic_after_the_refactor():
     """Criterion 3: pinned digest over every shipped example environment.
 
-    Both digests were produced by running this same probe against a clean ``origin/main`` worktree
-    (commit ``4beef92``) and against this branch; they matched exactly, so the seam did not move a
-    number. Re-pin only when the physics deliberately changes.
+    The rack digest is unchanged since ``4beef92``: the cloud path never moved.
+
+    **The edge digest changed on 2026-12-09, deliberately.** ``edge-mac-lite.yaml`` declares a
+    ``sovereign_capex`` cost model, and the edge branch silently ignored it — every edge record was emitted
+    unpriced, so a phone tier could never be compared with a GPU tier on USD/1M. The engine now prices the
+    edge tier from its own declaration (amortised over the device ``count``), which is the change the digest
+    records. This is a fix, not a physics change: no latency or throughput number moved.
     """
     workload = WorkloadSpec.from_yaml(EXAMPLES / "quickscale-rag.yaml")
     digests: dict[str, str] = {}
@@ -197,4 +201,4 @@ def _fallback_arch():
 #: pinned after the seam was wired. Regenerate only when the physics deliberately changes.
 PINNED_RACK_DIGEST = "43e04ccb0a6bcccd"
 #: Same probe against ``edge-mac-lite.yaml``; identical on origin/main and on this branch.
-PINNED_EDGE_DIGEST = "fc18d020305d73cf"
+PINNED_EDGE_DIGEST = "2d50a331327043b1"

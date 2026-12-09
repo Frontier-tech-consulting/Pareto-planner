@@ -39,6 +39,7 @@ class SimulatedRow:
     Attributes:
         record_id: Deterministic id of the record.
         scope: What the record prices (``serving_e2e`` or a stage partition).
+        tier: ``edge`` / ``cloud`` for a hybrid environment, empty when the environment is one tier.
         device: Device name the record was computed for.
         tok_s: Decode throughput per device, in tokens/s (``None`` when absent).
         ttft_ms: Time to first token, p50, in ms (``None`` when absent).
@@ -57,6 +58,7 @@ class SimulatedRow:
     usd_per_1m: float | None
     provenance: str
     verdict: str
+    tier: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         """JSON form."""
@@ -70,6 +72,7 @@ class SimulatedRow:
             "usd_per_1m_tokens": self.usd_per_1m,
             "provenance": self.provenance,
             "verdict": self.verdict,
+            "cascade_tier": self.tier,
         }
 
 
@@ -99,6 +102,7 @@ def _as_row(record: EvidenceRecord) -> SimulatedRow:
         usd_per_1m=usd,
         provenance=str(record.provenance),
         verdict=str(getattr(getattr(record, "verdict", None), "gate", "") or ""),
+        tier=str((record.config or {}).get("cascade_tier", "")),
     )
 
 
@@ -133,6 +137,7 @@ def render_report(
                             "quant": candidate.quant,
                             "evaluated": candidate.evaluated,
                             "reason": candidate.reason,
+                            "tier": candidate.tier,
                         }
                         for candidate in outcome.candidates
                     ],
@@ -152,16 +157,24 @@ def render_report(
         print("  none — the environment declares no nodes", file=stream)
     for candidate in outcome.candidates:
         marker = "ok  " if candidate.evaluated else "skip"
-        print(f"  [{marker}] {candidate.describe()}", file=stream)
+        tier = f"[{candidate.tier}] " if candidate.tier else ""
+        print(f"  [{marker}] {tier}{candidate.describe()}", file=stream)
 
     print(f"\nresults ({len(rows)}):", file=stream)
     if rows:
-        header = f"  {'device':<26} {'tok/s':>8} {'ttft_ms':>9} {'itl_ms':>8} {'usd/1M':>11}  {'provenance':<14} scope"
+        show_tier = any(row.tier for row in rows)
+        tier_head = f" {'tier':<6}" if show_tier else ""
+        header = (
+            f"  {'device':<26} {'tok/s':>8} {'ttft_ms':>9} {'itl_ms':>8} {'usd/1M':>11}"
+            f"  {'provenance':<14}{tier_head} scope"
+        )
         print(header, file=stream)
         for row in rows:
+            tier_cell = f" {row.tier:<6}" if show_tier else ""
             print(
                 f"  {row.device[:26]:<26} {_fmt(row.tok_s, 1):>8} {_fmt(row.ttft_ms, 1):>9} "
-                f"{_fmt(row.itl_ms, 2):>8} {_fmt(row.usd_per_1m, 3):>11}  {row.provenance:<14} {row.scope}",
+                f"{_fmt(row.itl_ms, 2):>8} {_fmt(row.usd_per_1m, 3):>11}  {row.provenance:<14}"
+                f"{tier_cell} {row.scope}",
                 file=stream,
             )
     summary = _summary(rows, outcome)

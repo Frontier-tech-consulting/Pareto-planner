@@ -1,0 +1,119 @@
+# Fleet environment: a Qualcomm device *population* served by a heterogeneous GPU backend.
+#
+# This is the shape a real product runs: not one phone against one GPU, but a fleet of handsets (several
+# Snapdragon generations, two runtimes) cascading into a cluster with more than one accelerator class.
+# Everything below is a *declaration*; `paretoplanner simulate` prices it and reports every candidate it
+# drops and why.
+#
+# Numerics matter here. The Qualcomm presets declare an int8 peak only, so a device priced at w4/int16
+# activations is refused as infeasible — correctly, and with that reason named. The devices below therefore
+# declare w8/int8, which is what the QNN HTP path actually runs for these presets.
+kind: hybrid
+name: fleet-qualcomm-edge-cloud
+description: >-
+  100-device Snapdragon fleet (8 Gen 2 + 8 Gen 3, two runtimes) -> WAN -> L4 + H100 backend pools,
+  with the dlt data plane attached.
+
+edge_tier:
+  name: qualcomm-fleet
+  # A handset population is priced as an asset: 100 devices at ~USD 700, amortised over 24 months, with the
+  # fleet's charging power rather than a datacentre PUE. Declared here so edge rows carry a real USD/1M
+  # instead of an unpriced dash.
+  cost:
+    model: sovereign_capex
+    capex_usd: 70000.0
+    amortization_months: 24
+    power_kw: 0.5
+    pue: 1.0
+    electricity_usd_per_kwh: 0.14
+    utilization_pct: 40.0
+  description: "Mixed Snapdragon population: 60x 8 Gen 2 (family), 40x 8 Gen 3 (proxy)"
+  devices:
+    # Previous-generation handsets still in the field. `family` because an OEM SKU varies in cooling and RAM.
+    - target: qualcomm/snapdragon-8gen2-adreno-740
+      count: 60
+      runtime: qai-hub
+      device_kind: family
+      is_exact_target: false
+      numerics:
+        weight_dtype: w8
+        weight_granularity: per_channel
+        weight_symmetric: true
+        activation_dtype: int8
+        accumulator_dtype: int32
+        kv_cache_dtype: int8
+        quant_method: vendor
+    # Current-generation handsets on the LiteRT-LM runtime, to compare two runtimes on one fleet.
+    - target: qualcomm/snapdragon-8gen3-adreno-750
+      count: 40
+      runtime: litert-lm
+      backend: npu
+      device_kind: proxy
+      is_exact_target: false
+      numerics:
+        weight_dtype: w8
+        weight_granularity: per_channel
+        weight_symmetric: true
+        activation_dtype: int8
+        accumulator_dtype: int32
+        kv_cache_dtype: int8
+        quant_method: vendor
+
+cloud_tier:
+  name: mixed-accelerator-backend
+  description: "Fused L4 pool for the cascade + an H100 pool for the reasoning model"
+  nodes:
+    - target: nvidia/ada-l4
+      count: 2
+      gpus_per_node: 4
+      tp_degree: 2
+      engine: vllm
+      quant: fp8-e4m3
+    - target: nvidia/hopper-h100-sxm
+      count: 1
+      gpus_per_node: 8
+      tp_degree: 4
+      engine: vllm
+      quant: fp8-e4m3
+  network:
+    intra: pcie-gen4
+    inter: ethernet-100g
+
+data_plane:
+  name: fleet-ingest
+  engine: dlt
+  vcpu_count: 16
+  ram_gb: 64.0
+  nvme_gb: 1000.0
+  throughput_rows_s: 25000.0
+  throughput_mb_s: 180.0
+  ram_transfer_gbps: 25.0
+  nvme_transfer_gbps: 3.5
+  provenance: modelled
+  pipelines:
+    - engine: dlt
+      source_kind: iterable
+      sink_kind: filesystem
+      sink_ref: gs://pareto-lake/fleet-eval
+      table_name: fleet_eval_512
+      file_format: parquet
+      write_disposition: append
+      provenance: modelled
+
+wan_link:
+  wan_rtt_ms: 55.0
+  wan_transfer_gbps: 0.125
+  wan_usd_per_gb: 0.09
+  provenance: modelled
+
+# A fleet is priced from what it cost, not from a rate card it does not have. `EnvironmentCost` carries no
+# hourly rate, so a `cloud_opex` declaration is honestly unpriced; a capex+amortisation declaration produces a
+# real USD/1M on every row.
+cost:
+  model: sovereign_capex
+  capex_usd: 960000.0        # 2x L4 nodes + 1x H100 node, street price, modelled
+  amortization_months: 36
+  power_kw: 6.6
+  pue: 1.2
+  electricity_usd_per_kwh: 0.14
+  utilization_pct: 70.0
