@@ -482,3 +482,29 @@ S24* (they are different SoCs, and the S24 has no LLM runtime coverage at all). 
 a graph we could not get a compiler to accept* (that is a guess with a device name attached). *Skip the
 phone entirely* (the gap is now a documented, actionable list: DDP allowlisting, a `qnn_dlc` export recipe,
 or a locally attached Android device).
+
+## 2026-12-08 — correction: the 0.18 % block agreement was circular, and one doc claimed it as validation
+
+**Decision.** The S2.4 results document and the cross-check tests now label the "oracle predicts 14 822 blocks,
+0.18 % from the engine" result for what it is: a **consistency check**, not agreement with reality.
+
+**Why.** The input was back-solved. To price 14 822 blocks the test needs a non-KV footprint, and it took that
+footprint from the engine's own numbers (`21.6 GB usable − 13.623 GB of KV = 7.977 GB`). Feeding a value
+derived from the engine's block count into the formula and recovering the engine's block count is
+`f(f⁻¹(y)) == y`: it cannot fail, and it says nothing about whether the model of memory is right. The
+retrospective review of the eleven unreviewed commits caught this, and it was the third of four blockers found
+in that review of the tests alone.
+
+**What is actually established, and stays.** With a *naive* AWQ weight estimate (4.2 GB) the oracle
+over-predicts by **27.7 %**, and the engine's own reserve is **7.977 GB** — derived, not measured. The
+arithmetic inverts exactly; the footprint is the unknown. That is why `weights_gb` is a declared, labelled
+parameter, and why the planning rule is a calibration factor (`× 1.9 ± 10 %`) rather than a model.
+
+**What would make it a real validation.** vLLM's startup memory profile (weights / non-torch / KV split) is
+printed at boot and was not captured. Capturing it on the next live run gives an independent `weights_gb`, at
+which point the comparison becomes evidence rather than algebra.
+
+**Alternatives rejected.** *Keep the 0.18 % claim with a caveat buried in §8* (the table is what people read).
+*Delete the comparison entirely* (the inversion property is still worth pinning — it catches an arithmetic
+regression in `blocks_per_gpu`). *Loosen the tolerance so the naive estimate passes* (fitting the model to the
+wrong input is the failure mode this repository exists to prevent).
