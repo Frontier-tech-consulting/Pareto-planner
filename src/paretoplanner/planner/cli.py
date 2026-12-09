@@ -16,8 +16,13 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 from paretoplanner.evidence import EvidenceStore
+from paretoplanner.planner.cli_support import CliError
+from paretoplanner.planner.cmd_adapters import render_adapters
+from paretoplanner.planner.cmd_backends import render_backends
+from paretoplanner.planner.cmd_targets import render_targets
 from paretoplanner.planner.core import PlannerConstraints, amdahl_ceiling, build_plan_dossier
 from paretoplanner.workload import WorkloadSpec
 
@@ -142,11 +147,51 @@ def build_parser() -> argparse.ArgumentParser:
     )
     plan.add_argument("--out", default=None, help="write the dossier JSON here instead of stdout")
 
+    # --- taxonomy commands: the point is that a reviewer can audit what the planner believes ---------
+    targets = sub.add_parser(
+        "targets",
+        help="list hardware targets with their derived provenance",
+        description="Every target the planner knows, with the trust tier derived from its own provenance.",
+        epilog="example: paretoplanner targets --status measured --json",
+    )
+    targets.add_argument("--status", default=None, help="measured | vendor_claim | arch_ready | modelled | unverified")
+    targets.add_argument("--isa", default=None, help="cuda | rocm | oneapi | sycl | metal | npu | vulkan | avx")
+    targets.add_argument("--json", action="store_true", help="machine-readable output")
+
+    backends = sub.add_parser(
+        "backends",
+        help="list backends, or verify one (target, backend, quant) triple",
+        description="The backend matrix; with --target and --backend it resolves and prices that triple.",
+        epilog="example: paretoplanner backends --target nvidia/ada-l4 --backend vllm --quant awq",
+    )
+    backends.add_argument("--isa", default=None, help="narrow the matrix to one instruction set")
+    backends.add_argument("--target", default=None, help="target key, to verify a triple")
+    backends.add_argument("--backend", default=None, help="backend key, to verify a triple")
+    backends.add_argument("--quant", default=None, help="quantisation identifier (optional)")
+    backends.add_argument("--intent", default="decode", help="stage to price: prefill | decode (default decode)")
+    backends.add_argument("--json", action="store_true", help="machine-readable output")
+
+    adapters = sub.add_parser(
+        "adapters",
+        help="list every registered seam by tier (kernel / data-plane / edge)",
+        description="What the planner can delegate to, across every registry, and whether it is installed.",
+        epilog="example: paretoplanner adapters --tier data-plane",
+    )
+    adapters.add_argument("--tier", default=None, help="kernel | data-plane | edge")
+    adapters.add_argument("--json", action="store_true", help="machine-readable output")
+
     imp = sub.add_parser("import-ohlala", help="import ohlala-v1-model results as L0 evidence")
     imp.add_argument("--source", required=True, help="path to ohlala results dir or benchmark md")
     imp.add_argument("--out", default="evidence.jsonl")
 
     return parser
+
+
+_RENDERERS: dict[str, Any] = {
+    "targets": render_targets,
+    "backends": render_backends,
+    "adapters": render_adapters,
+}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -159,6 +204,15 @@ def main(argv: list[str] | None = None) -> int:
         return _plan(args)
     if args.command == "import-ohlala":
         return _import_ohlala(args)
+    renderer = _RENDERERS.get(args.command)
+    if renderer is not None:
+        try:
+            return int(renderer(args))
+        except CliError as err:
+            # One place renders a failure, so every subcommand reports in the same shape:
+            # a named reason on stderr and a documented exit code.
+            print(f"{err.reason}: {err.detail}", file=sys.stderr)
+            return int(err.exit_code)
     parser.error(f"unknown command {args.command}")
     return 2
 
