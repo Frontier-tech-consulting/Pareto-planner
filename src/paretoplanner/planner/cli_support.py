@@ -25,12 +25,14 @@ class ExitCode(IntEnum):
             an infeasible partition, or a filter that matches nothing).
         GATE: The answer exists but may not be emitted without an explicit opt-in (a recommendation built on
             modelled points without ``--allow-modelled``).
+        DOCTOR_FAILED: A fatal environment or registry check failed.
     """
 
     OK = 0
     USAGE = 2
     INFEASIBLE = 4
     GATE = 3
+    DOCTOR_FAILED = 5
 
 
 class CliError(Exception):
