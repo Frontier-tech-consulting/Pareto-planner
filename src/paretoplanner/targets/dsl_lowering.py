@@ -620,6 +620,14 @@ class LoweringRegistry:
             and intent in getattr(p, "supported_intents", (intent,))
         )
 
+    def plugins_for_all(self) -> tuple[LoweringPlugin, ...]:
+        """Every registered plugin object, in resolution order (for listing and audit commands).
+
+        ``registered()`` returns keys for a miss report; this returns the objects, so a CLI can ask each one
+        what it binds without re-deriving the registry's ordering rules.
+        """
+        return tuple(self._ordered())
+
     def plugins_for(self, intent: StageIntent) -> tuple[LoweringPlugin, ...]:
         """Plugin *objects* that declare ``intent``, in resolution order.
 
