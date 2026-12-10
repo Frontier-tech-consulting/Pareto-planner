@@ -30,6 +30,10 @@ devices:
       accumulator_dtype: int32
       kv_cache_dtype: int8
       quant_method: vendor
+  # NOTE: this device declares int16 activations (Hexagon A16). The simulator has no QuantId whose byte width
+  # matches A16, so the candidate is *skipped by name* (`unmapped_edge_numerics`) rather than priced as int8.
+  # That is deliberate: pricing A16 as A8 understates the activation traffic. Give the 8 Gen 3 device `w8/int8`
+  # if you want it priced on the A8 path, which is what the QNN HTP path actually runs for these presets.
   - target: qualcomm/snapdragon-8gen3-adreno-750
     count: 1
     runtime: qai-hub

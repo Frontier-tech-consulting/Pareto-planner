@@ -74,10 +74,11 @@ def resolve_model_arch(workload: WorkloadSpec) -> ModelArchSpec:
 #: What an edge device's declared numerics mean for the roofline. Keyed by
 #: ``(weight_dtype, activation_dtype)``; a pair with no entry is refused rather than guessed.
 _EDGE_QUANT_BY_NUMERICS: dict[tuple[str, str], QuantId] = {
+    # Only pairs whose activation dtype the roofline can price with the *same* byte width are mapped.
+    # `w8/int16` (Hexagon A16) and `w4/fp16` have no QuantId here: pricing them as A8 or as int16 would
+    # silently price a different model than the one that runs, which is the bug this table exists to stop.
     ("w8", "int8"): QuantId.QNN_W8A8,
-    ("w8", "int16"): QuantId.QNN_W8A8,   # Hexagon A16: the weights are still 8-bit
     ("w4", "int16"): QuantId.QNN_W4A16,
-    ("w4", "fp16"): QuantId.QNN_W4A16,
     ("fp16", "fp16"): QuantId.FP16,
     ("bf16", "bf16"): QuantId.BF16,
 }
@@ -97,9 +98,16 @@ def _quant_for_edge_device(device: Any, backend_key: str) -> QuantId:
         ValueError: ``unmapped_edge_numerics`` when the declaration has no roofline mapping — guessing one
             would silently price a different model than the one that runs.
     """
-    if backend_key == "mlx":
-        return QuantId.MLX_4BIT_G64
     numerics = getattr(device, "numerics", None)
+    if numerics is None:
+        # Nothing declared. A runtime that implies a format supplies it; anything else refuses, because a
+        # default here is exactly what silently mispriced the handsets before.
+        if backend_key == "mlx":
+            return QuantId.MLX_4BIT_G64
+        raise ValueError(
+            f"undeclared_edge_numerics: {device.target} declares no numerics and runtime "
+            f"{backend_key!r} implies none"
+        )
     if numerics is not None:
         key = (
             str(getattr(numerics.weight_dtype, "value", numerics.weight_dtype)),
@@ -111,7 +119,6 @@ def _quant_for_edge_device(device: Any, backend_key: str) -> QuantId:
             f"unmapped_edge_numerics: {device.target} declares {key[0]} weights / {key[1]} activations; "
             f"known pairs: {sorted(_EDGE_QUANT_BY_NUMERICS)}"
         )
-    return QuantId.FP16
 
 
 #: The DeviceInfo vendor vocabulary, derived from the schema so the two cannot
@@ -138,19 +145,32 @@ def _build_cost(
 ) -> Cost | None:
     if env.cost is None:
         return None
-    total_tok_s = max(decode_tok_s_per_device * total_devices, 1e-6)
+    total_tok_s = decode_tok_s_per_device * total_devices
+    if total_tok_s <= 0.0:
+        # Clamping a zero throughput to 1e-6 produced a finite, enormous USD/1M that looked like a price.
+        return None
     if env.cost.model == "sovereign_capex":
-        assert env.cost.capex_usd is not None and env.cost.amortization_months is not None
-        power_kw = (
-            env.effective_power_kw
-            if isinstance(env, RackEnvironment)
-            else (env.cost.power_kw or 0.1)
-        )
+        if env.cost.capex_usd is None or env.cost.amortization_months is None:
+            raise ValueError(
+                "incomplete_sovereign_capex: capex_usd and amortization_months are both required"
+            )
+        if isinstance(env, RackEnvironment):
+            power_kw = env.effective_power_kw
+        elif env.cost.power_kw is None:
+            # No invented charging power: a fleet that does not declare its draw cannot be priced.
+            raise ValueError(
+                f"missing_edge_power_kw: {getattr(env, 'name', 'edge tier')} declares a capex model "
+                "without power_kw"
+            )
+        else:
+            power_kw = env.cost.power_kw
         capex_block = estimate_capex_cost(
             capex_usd=env.cost.capex_usd,
             amortization_months=env.cost.amortization_months,
             power_kw=round(power_kw, 3),
-            electricity_usd_per_kwh=env.cost.electricity_usd_per_kwh or 0.12,
+            electricity_usd_per_kwh=(
+                0.12 if env.cost.electricity_usd_per_kwh is None else env.cost.electricity_usd_per_kwh
+            ),
             pue=env.cost.pue,
             utilization_pct=env.cost.utilization_pct,
             tokens_per_second=total_tok_s,
@@ -264,18 +284,11 @@ def simulate_with_diagnostics(
         for tier, tier_env in (("edge", environment.edge_tier), ("cloud", environment.cloud_tier)):
             # The cost model is declared on the fleet, so the tiers inherit it — otherwise a hybrid report
             # shows every row as priceless and no tier comparison is possible.
-            # Only the cloud tier inherits the fleet's cost model: that capex is the datacentre's. A phone
-            # population is priced from its own `cost:` block, or not at all — lending it the GPU capex would
-            # produce a spectacular USD/1M that nobody could act on.
-            priced_tier = (
-                tier_env.model_copy(update={"cost": environment.cost})
-                if tier == "cloud"
-                and environment.cost is not None
-                and getattr(tier_env, "cost", None) is None
-                else tier_env
-            )
+            # Each tier prices from its **own** declaration. A fleet-level capex copied onto the cloud rack
+            # would be billed once per node class (every row claiming the whole fleet's capital), which
+            # inflates USD/1M by the number of node classes. Unpriced is honest; double-counted is not.
             tier_outcome = simulate_with_diagnostics(
-                workload, priced_tier, store=store, calibration_records=calibration_records
+                workload, tier_env, store=store, calibration_records=calibration_records
             )
             records.extend(
                 record.model_copy(

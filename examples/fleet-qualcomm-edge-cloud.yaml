@@ -61,6 +61,16 @@ edge_tier:
 
 cloud_tier:
   name: mixed-accelerator-backend
+  # The cloud tier declares its own capital cost: a fleet-level figure copied in here would be billed once per
+  # node class, inflating USD/1M by the number of node classes.
+  cost:
+    model: sovereign_capex
+    capex_usd: 890000.0        # 2x g2-standard-4 (L4) + 1x a3 (H100) at street price, modelled
+    amortization_months: 36
+    power_kw: 6.1
+    pue: 1.2
+    electricity_usd_per_kwh: 0.14
+    utilization_pct: 70.0
   description: "Fused L4 pool for the cascade + an H100 pool for the reasoning model"
   nodes:
     - target: nvidia/ada-l4
@@ -106,14 +116,6 @@ wan_link:
   wan_usd_per_gb: 0.09
   provenance: modelled
 
-# A fleet is priced from what it cost, not from a rate card it does not have. `EnvironmentCost` carries no
-# hourly rate, so a `cloud_opex` declaration is honestly unpriced; a capex+amortisation declaration produces a
-# real USD/1M on every row.
-cost:
-  model: sovereign_capex
-  capex_usd: 960000.0        # 2x L4 nodes + 1x H100 node, street price, modelled
-  amortization_months: 36
-  power_kw: 6.6
-  pue: 1.2
-  electricity_usd_per_kwh: 0.14
-  utilization_pct: 70.0
+# Costs are declared **per tier**, not on the fleet: each tier is priced from its own capital, so one tier's
+# capex can never be billed against another's tokens. `EnvironmentCost` carries no hourly rate, so a
+# `cloud_opex` declaration is honestly unpriced; capex + amortisation produces a real USD/1M on every row.
