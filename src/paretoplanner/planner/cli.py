@@ -13,100 +13,16 @@ lands here as records.
 from __future__ import annotations
 
 import argparse
-import json
 import sys
-from pathlib import Path
 from typing import Any
 
-from paretoplanner.evidence import EvidenceStore
 from paretoplanner.planner.cli_support import CliError
 from paretoplanner.planner.cmd_adapters import render_adapters
 from paretoplanner.planner.cmd_backends import render_backends
 from paretoplanner.planner.cmd_doctor import render_doctor
+from paretoplanner.planner.cmd_plan import render_plan
 from paretoplanner.planner.cmd_simulate import render_simulate
 from paretoplanner.planner.cmd_targets import render_targets
-from paretoplanner.planner.core import PlannerConstraints, amdahl_ceiling, build_plan_dossier
-from paretoplanner.workload import WorkloadSpec
-
-
-def _plan(args: argparse.Namespace) -> int:
-    store = EvidenceStore(args.evidence)
-    records = store.filter(layer=args.layer) if args.layer else store.load_all()
-    if not records:
-        print(
-            f"no records in {args.evidence}; import some first (see import-ohlala)", file=sys.stderr
-        )
-        return 2
-
-    constraints = PlannerConstraints(
-        ttft_p95_ms_max=args.ttft_max,
-        quality_min=args.quality_min,
-        budget_usd_per_1m_max=args.budget,
-    )
-
-    amdahl_table: dict = {}
-    if args.amdahl_json:
-        with open(args.amdahl_json, encoding="utf-8") as handle:
-            components = json.load(handle)
-        # Amdahl input format: {"component": times_dict} or flat dict of times
-        if isinstance(next(iter(components.values())), dict):
-            times = next(iter(components.values()))
-        else:
-            times = components
-        amdahl_table = amdahl_ceiling(
-            times,
-            args.amdahl_component or next(iter(times)),
-            args.amdahl_speedup or 2.0,
-            measured_e2e_speedup=args.amdahl_measured_e2e,
-        )
-
-    dossier = build_plan_dossier(
-        records,
-        workload_name=args.workload,
-        constraints=constraints,
-        allow_modelled=args.allow_modelled,
-        amdahl=amdahl_table or None,
-    )
-
-    def _point(p):
-        return {
-            "record_id": p.record_id,
-            "provenance": p.provenance,
-            "bound": p.bound,
-            "quality": round(p.quality, 4),
-            "cost_usd_per_1m": round(p.cost_usd_per_1m, 4),
-            "latency_p95_ms": round(p.latency_p95_ms, 2),
-            "config": p.config,
-        }
-
-    out_dossier = {
-        "workload": args.workload,
-        "records_considered": len(records),
-        "provenance_counts": dossier.provenance_counts,
-        "measured_frontier": [_point(p) for p in dossier.measured_frontier],
-        "modelled_frontier": [_point(p) for p in dossier.modelled_frontier],
-        "unscored_record_ids": dossier.unscored,
-        "dominated_count": len(dossier.dominated),
-        "records_excluded": dossier.excluded,
-        "recommendation": _point(dossier.recommendation) if dossier.recommendation else None,
-        "recommendation_reason": dossier.recommendation_reason,
-        "warnings": dossier.warnings,
-        "config_diff": dossier.config_diff,
-    }
-    if dossier.amdahl_ceiling:
-        out_dossier["amdahl_ceiling"] = dossier.amdahl_ceiling
-
-    out = Path(args.out) if args.out else None
-    rendered = json.dumps(out_dossier, indent=2)
-    if out:
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(rendered, encoding="utf-8")
-        print(f"dossier written: {out}")
-        if dossier.recommendation_reason:
-            print(f"no recommendation: {dossier.recommendation_reason}", file=sys.stderr)
-    else:
-        print(rendered)
-    return 0
 
 
 def _import_ohlala(args: argparse.Namespace) -> int:
@@ -126,6 +42,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     plan = sub.add_parser("plan", help="compute the 3D Pareto frontier and emit a dossier")
     plan.add_argument("--workload", required=True, help="path to a WorkloadSpec YAML")
+    plan.add_argument("--environment", default=None, help="environment YAML to simulate in-process and merge")
+    plan.add_argument("--plot", default=None, help="write a cost-vs-latency SVG of the frontier here")
+    plan.add_argument("--render", default=None, help="write a Markdown memo of the dossier here")
     plan.add_argument("--evidence", default="evidence.jsonl", help="EvidenceStore JSONL path")
     plan.add_argument("--layer", default=None, help="filter by layer (L0..L4, X1)")
     plan.add_argument("--ttft-max", type=float, default=None, help="SLO: max TTFT p95 (ms)")
@@ -219,6 +138,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 _RENDERERS: dict[str, Any] = {
+    "plan": render_plan,
     "simulate": render_simulate,
     "doctor": render_doctor,
     "targets": render_targets,
@@ -230,11 +150,6 @@ _RENDERERS: dict[str, Any] = {
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.command == "plan":
-        # Validate the workload loads even though the frontier comes from records:
-        # a typo'd workload file should fail loud before any planning happens.
-        WorkloadSpec.from_yaml(args.workload)
-        return _plan(args)
     if args.command == "import-ohlala":
         return _import_ohlala(args)
     renderer = _RENDERERS.get(args.command)
