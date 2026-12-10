@@ -165,14 +165,14 @@ def render_report(
         show_tier = any(row.tier for row in rows)
         tier_head = f" {'tier':<6}" if show_tier else ""
         header = (
-            f"  {'device':<26} {'tok/s':>8} {'ttft_ms':>9} {'itl_ms':>8} {'usd/1M':>11}"
+            f"  {'device':<26} {'tok/s/dev':>10} {'ttft_ms':>9} {'itl_ms':>8} {'usd/1M':>11}"
             f"  {'provenance':<14}{tier_head} scope"
         )
         print(header, file=stream)
         for row in rows:
             tier_cell = f" {row.tier:<6}" if show_tier else ""
             print(
-                f"  {row.device[:26]:<26} {_fmt(row.tok_s, 1):>8} {_fmt(row.ttft_ms, 1):>9} "
+                f"  {row.device[:26]:<26} {_fmt(row.tok_s, 1):>10} {_fmt(row.ttft_ms, 1):>9} "
                 f"{_fmt(row.itl_ms, 2):>8} {_fmt(row.usd_per_1m, 3):>11}  {row.provenance:<14}"
                 f"{tier_cell} {row.scope}",
                 file=stream,
@@ -186,10 +186,14 @@ def render_report(
     )
     if summary["best_throughput"]:
         print(f"  fastest  {summary['best_throughput']['device']} at "
-              f"{summary['best_throughput']['tok_s']} tok/s", file=stream)
+              f"{summary['best_throughput']['tok_s']} tok/s per device", file=stream)
     if summary["cheapest"]:
+        priced_note = (
+            f" (cheapest of {len(rows) - summary['unpriced']} priced; "
+            f"{summary['unpriced']} unpriced)" if summary["unpriced"] else ""
+        )
         print(f"  cheapest {summary['cheapest']['device']} at "
-              f"{summary['cheapest']['usd_per_1m_tokens']} USD/1M", file=stream)
+              f"{summary['cheapest']['usd_per_1m_tokens']:.3f} USD/1M{priced_note}", file=stream)
     if summary["skipped"]:
         print("  every skipped candidate names its reason above; a gap with no reason is a bug",
               file=stream)
@@ -209,10 +213,13 @@ def _summary(rows: Sequence[SimulatedRow], outcome: SimulationOutcome) -> dict[s
         "skipped": len(outcome.skipped),
         "records": len(rows),
         "partitions": sum(1 for row in rows if "partition" in row.scope or "stage" in row.scope),
+        # Per-device rates: a phone fleet's aggregate capacity is not what a row reports, and calling one
+        # handset "the fastest" without saying so is how a per-device number gets read as a fleet number.
         "best_throughput": (
             max(scored, key=lambda row: row.tok_s).as_dict() if scored else None
         ),
         "cheapest": min(priced, key=lambda row: row.usd_per_1m).as_dict() if priced else None,
+        "unpriced": len(rows) - len(priced),
     }
 
 
@@ -324,11 +331,10 @@ def run_simulate(
         if dossier.recommendation is None and dossier.recommendation_reason:
             print(f"no recommendation: {dossier.recommendation_reason}", file=stream)
 
-    if not outcome.records:
-        print(
-            "no candidate was feasible: every reason is listed above",
-            file=err,
-        )
+    # "Nothing priced" is about candidates, not records: a tier can emit a partition record while every
+    # candidate was skipped, and reporting OK for that would claim success with no priced hardware.
+    if not any(candidate.evaluated for candidate in outcome.candidates):
+        print("no candidate was feasible: every reason is listed above", file=err)
         return ExitCode.INFEASIBLE
     return ExitCode.OK
 
