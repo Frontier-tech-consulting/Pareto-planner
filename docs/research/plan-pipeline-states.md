@@ -38,17 +38,28 @@ stateDiagram-v2
     Rejected --> [*]: exit 2
 ```
 
-### What each state means
+### What each state means, what object it produces, and where the rule comes from
 
-| State | What has happened | Where it lives |
+A state in the diagram is only worth drawing if it corresponds to a named object and a rule that somebody can
+check. The last column is the honest part: two of these rules are **not** in any spec, and saying so is more
+useful than implying they were designed in one.
+
+| State | The object it produces | Rule, and where it is stated |
 |---|---|---|
-| **Parsing** | flags are read; nothing has been computed | `src/paretoplanner/planner/cli.py` |
-| **Loaded** | the workload YAML parses; the evidence store is open | `src/paretoplanner/planner/cmd_plan.py` |
-| **Simulated** | the environment is priced in-process, **per candidate**, and every candidate that was dropped is recorded with the engine's own reason (`queue_unstable: rho=9.15`, `unmapped_edge_numerics: …`) | `src/paretoplanner/simulate/engine.py` |
-| **Merged** | stored and simulated records are merged **by id**; on a collision the **measured** record wins | `src/paretoplanner/planner/cmd_plan.py::merge_records` |
-| **Frontier** | dominance is computed; each point keeps its provenance tier | `src/paretoplanner/planner/core.py` |
-| **Gated** | the recommendation is checked against the trust rule | `src/paretoplanner/planner/core.py::build_plan_dossier` |
-| **Emitted** | dossier JSON, SVG, Markdown | `src/paretoplanner/planner/cmd_plan.py`, `src/paretoplanner/planner/render.py` |
+| **Parsing** | an `argparse.Namespace` | no rule beyond `argparse`; flags are declared in `src/paretoplanner/planner/cli.py` |
+| **Loaded** | a `WorkloadSpec` + an open `EvidenceStore` | `specs/00-core/SPEC.md` §2 (`workload`, `evidence`); the store is append-only JSONL per §3 |
+| **Simulated** | `list[EvidenceRecord]`, all `modelled`, plus one `CandidateOutcome` per node | `specs/00-core/SPEC.md` §2 (`simulate`) and §3 (`deterministic_id`, `min_trust`); the per-candidate skip reason is from ticket #14 / the `simulate` command, recorded in `src/paretoplanner/simulate/engine.py` |
+| **Merged** | `tuple[EvidenceRecord]`, one per id | **No spec.** The rule — *merge by `record.id`; on a collision the higher trust tier wins via the `EvidenceStatus` ordering* — is stated in `specs/00-core/DECISIONS.md` (2026-12-09 entry) and implemented in `src/paretoplanner/planner/cmd_plan.py::merge_records`. The ticket line ("runs simulate in-process, merges, then plans") said *that*, not *how* |
+| **Frontier** | `PlanDossier.measured_frontier` / `.modelled_frontier` / `.unscored` / `.dominated` / `.excluded` | `specs/00-core/SPEC.md` §2: *"3D dominance, Amdahl ceiling, provenance-partitioned dossier, `recommend()`, CLI"*; §3 fixes the trust lattice that partitions it. Which records may enter the measured frontier is set by `specs/00-core/DECISIONS.md` rows 4 (`unverified` excluded), 12 (`unscored` bucket, never a silently empty frontier) and 19 (`kernel_l0` routed to the Amdahl ceiling, not the frontier) |
+| **Gated** | the `recommendation` field, or `None` + `recommendation_reason` | `specs/00-core/DECISIONS.md` row 13: *"The opt-in gate moves into the library: `recommend(..., allow_modelled=False)` returns `None` rather than a modelled pick. The CLI flag wires straight to it, so Python consumers cannot bypass it."* The preference order is documented in `src/paretoplanner/planner/core.py::recommend` |
+| **Emitted** | dossier JSON, SVG, Markdown | JSON shape: `docs/results/…` dossiers and `src/paretoplanner/planner/cmd_plan.py::build_document`; presentation in `src/paretoplanner/planner/render.py` (no spec governs the file format) |
+| **Exit codes** (`2` / `3` / `4`) | `ExitCode` | **No spec.** Declared in `src/paretoplanner/planner/cli_support.py` and recorded in the same `DECISIONS.md` entry — a script depends on them, so they are documented even though no spec drafted them |
+
+**Why the distinction matters.** `Frontier` and `Gated` are spec'd behaviour: 00-core names the 3D dominance and
+provenance partition, and three decision rows fix exactly which records may appear where. `Merged` and the exit
+codes are **not** — they were decided while building the CLI, and the only reason they now have a citation is
+that this note created one. If a future reader assumes "it is in the spec", they will look for a rule that never
+existed there.
 
 ### The three ways it can stop, and why they are different exit codes
 
