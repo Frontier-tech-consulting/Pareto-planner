@@ -49,3 +49,27 @@ def test_the_diagram_covers_both_tiers_and_the_three_stops(text: str):
     """The states that matter operationally: both halves of the cascade, and the three ways a run ends early."""
     for token in ("Phone", "Wan", "Cloud", "Data", "Blocked", "Unpriced", "Refused", "MergeFailed"):
         assert token in text, token
+
+
+def test_the_note_says_which_rules_are_not_in_a_spec(text: str):
+    """The note must not imply that every rule it draws was designed in a spec.
+
+    `Merged` and the exit-code taxonomy were decided while building the CLI; the note says so and points at the
+    decision entry that now records them, rather than letting a reader assume 00-core covers them.
+    """
+    assert text.count("**No spec.**") == 2
+    assert "specs/00-core/DECISIONS.md" in text
+    assert "merge_records" in text and "ExitCode" in text
+
+
+def test_every_spec_citation_in_the_note_resolves(text: str):
+    """A citation that points at a section which moved is worse than no citation."""
+    import re
+
+    root = DOC.parents[2]
+    for target in re.findall(r"`(specs/[A-Za-z0-9_./-]+)`", text):
+        assert (root / target).exists(), target
+    # §-references must name a heading that exists in the file they belong to.
+    spec = (root / "specs/00-core/SPEC.md").read_text()
+    for section in ("## 2. What is built", "## 3. Data contracts"):
+        assert section in spec

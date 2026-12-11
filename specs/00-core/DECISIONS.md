@@ -251,3 +251,41 @@ by a test. Ticket #23.
 rest — a one-off reviewer — so it is removed too.
 
 **Suite:** 222 passed, 14 skipped; `ruff` clean; `G-honesty` pass; `uv lock --check` clean.
+
+## 2026-12-09 — CLI: the merge rule and the exit-code taxonomy are decided here, not in the spec
+
+Two rules the `plan` command depends on had no home: 00-core's SPEC names the planner's *behaviour* ("3D
+dominance, Amdahl ceiling, provenance-partitioned dossier, `recommend()`, CLI") but not how a command combines a
+simulation with an existing store, and nothing anywhere fixed the process exit codes. Both were decided while
+building `plan --environment` (#48) and are recorded here so a reader finds the rule instead of assuming the
+spec covers it.
+
+**Decision 1 — the merge.** `plan --environment` simulates the environment in-process and merges the result with
+the evidence store **by `EvidenceRecord.id`**; on a collision the record whose `EvidenceStatus` is higher in the
+trust lattice wins, so a projection can never displace a measurement. Rationale: ids are deterministic
+(`deterministic_id`), so a merge is idempotent and re-running a plan cannot change the answer; and the trust
+lattice already exists (§3), so the tie-break needs no new vocabulary. Rejected alternatives: *append both*
+(a duplicate id in a dossier makes the frontier ambiguous); *always prefer the simulated record* (a projection
+would overwrite a measurement — the exact dishonesty `min_trust` exists to prevent); *refuse to merge* (then
+`--environment` is useless whenever a store exists, which is the normal case).
+
+**Decision 2 — the exit codes.** `paretoplanner` distinguishes:
+
+| Code | Meaning |
+|---|---|
+| `0` | the command did what was asked |
+| `2` | usage: an unknown flag, an unknown identifier, an unreadable file, or a request the command cannot start |
+| `3` | the answer exists but may not be emitted: a modelled-only recommendation without `--allow-modelled` (the dossier is still written, with `recommendation: null`) |
+| `4` | the hardware says no: no candidate survived, an incompatible triple, or nothing with both a cost and a latency to plot |
+| `5` | `doctor` found a fatal environment or registry failure |
+
+Rationale: a script has to tell "you asked wrong" from "the answer is untrusted" from "the physical answer is
+no". Collapsing `3` into `2` — the obvious shortcut — makes an untrusted answer look like a typo. Rejected
+alternatives: *a single non-zero code* (callers then parse stderr); *exit `0` with a warning on `stderr`*
+(silently succeeds in `set -e` pipelines, which is how an unlabelled recommendation reaches a slide).
+
+**Where these are enforced.** The merge is `src/paretoplanner/planner/cmd_plan.py::merge_records` (a test asserts
+measured wins on a collision); the codes are `src/paretoplanner/planner/cli_support.py::ExitCode` (tests assert
+the integers, not the messages). The state-diagram note
+(`docs/research/plan-pipeline-states.md`) cites both this entry and the SPEC/DECISIONS rows above, and marks the
+two rules it could not cite as *no spec* rather than implying coverage that never existed.
