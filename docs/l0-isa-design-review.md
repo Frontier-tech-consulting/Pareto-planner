@@ -21,7 +21,7 @@ publishes a figure it is named as theirs, never folded into our model.
 
 | Mechanism in llama.cpp | Our decision | Where it lives | Rejected because |
 |---|---|---|---|
-| **GGUF as the model container** (weights + metadata + quant type in one file) | **Adopted, adapted**: we key on `QuantId` as a vocabulary member and never read a container ourselves; a GGUF file is named by its quant id (`gguf-q4_k_m`, `gguf-q8_0`) 
+| **GGUF as the model container** (weights + metadata + quant type in one file) | **Adopted, adapted**: we key on `QuantId` as a vocabulary member and never read a container ourselves; a GGUF file is named by its quant id (`gguf-q4_k_m`, `gguf-q8_0`) | `src/paretoplanner/targets/backends.py` (`QuantId`) | *Reading a GGUF container ourselves* — a second parser is a second source of truth for quantisation, and the format is the engine's, not the planner's |
 
 — **adopted** | `targets/backends.py` (`QuantId`) | *Reading a GGUF container ourselves* — a second parser is a second source of truth for quantisation, and the format is the engine's, not the planner's |
 | **Per-architecture graph builders** (`src/models/*.cpp` in current llama.cpp; formerly `src/llama-*.cpp`) | **Rejected**: we do not build graphs. A model is a `ModelArchSpec` (params, layers, heads, head_dim, kv_bits) and is priced by the roofline | `workload/__init__.py` (`ModelArchSpec`), `simulate/roofline.py` | *Porting 30 architecture builders* — that is a whole engine team; and it would put vendor mathematics inside `simulate/`, which Spec 13 forbids |
@@ -43,10 +43,10 @@ publishes a figure it is named as theirs, never folded into our model.
 
 ## 3. What we deliberately do not build (2 rows)
 
-| Not built | Why | What would change our mind |
-|---|---|---|
-| **Hand-written per-architecture kernels** — `not built` | Spec 01 owns kernel authoring in its own repo; the planner prices kernels it did not write | A kernel whose parity/IR gates live here rather than in `kernel-engineering/` |
-| **A serving scheduler** (continuous batching, routing, KV-aware placement) — `not built` | Engines do this (vLLM, SGLang, LLMD); Spec 02 benchmarks them and Specs 08/13 route at the plan level | `not built` |
+| Not built | Decision | Where the boundary is recorded | Why, and what would change our mind |
+|---|---|---|---|
+| **Hand-written per-architecture kernels** | `not built` | Spec 01 owns kernel authoring in its own repo | The planner prices kernels it did not write. *Change our mind:* a kernel whose parity/IR gates live here rather than in `kernel-engineering/` |
+| **A serving scheduler** (continuous batching, routing, KV-aware placement) | `not built` | Specs 02 and 08/13 route at the plan level | Engines do this (vLLM, SGLang, LLMD). *Change our mind:* a deployment target with no capable engine, where the plan would have to own batching |
 
 ## 4. The honest gaps
 

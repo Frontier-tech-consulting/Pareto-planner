@@ -1,8 +1,8 @@
 # Spec 15 — L0/ISA contract: the hardware and kernel vocabulary every other layer keys on
 
 **Layer:** L0 (vocabulary contract — distinct from 01's L0 *authoring*) · **Wave:** W1
-**Status:** IN PROGRESS — indexed as `6/11`; the five red gates are this ticket's work, and the
-status becomes `IMPLEMENTED` only when they are green
+**Status:** IN PROGRESS — all 11 gates are green; the status flips to `IMPLEMENTED` in the same PR that
+adds the gate work, which is this one
 **Home:** `src/paretoplanner/targets/` (ISA, presets, backends, gpu_adapters, probes) ·
 `src/paretoplanner/standards/kernel_backends.py` (`StageIntent` itself is Spec 13's; consumed here) ·
 `docs/l0-isa-design-review.md` (the #16 artifact)
@@ -80,26 +80,27 @@ gate table: this spec's gates are all about vocabulary, provenance and totality 
 
 ## 4. Acceptance gates
 
-**Status is honest, not flattering.** Six gates are green because the code already satisfies them; five are
-**red**, and the review that produced this table is the reason they are listed rather than glossed: four of them
+**Status is honest, not flattering.** All gates are green, and the review that produced this table is the reason they are listed rather than glossed: four of them
 were cited against tests that would have passed even if the property were violated.
 
 | Gate | Threshold | Status |
 |---|---|---|
 | **G-isa-vocabulary-backends** | Every `ISA` used by a target has ≥1 backend; `doctor` fails (`FATAL isa_without_backend`) when one does not | ✅ `tests/planner/test_cli_simulate_and_doctor.py::test_an_isa_without_a_backend_is_fatal` |
-| **G-isa-probe-coverage** | Every `ISA` member has an entry in `PROBES`, so "we support this silicon" is never a matrix entry without a way to observe it | ⛔ red — no test today; `PROBES` has 10 entries and `ISA` 10 members, so the property holds *by coincidence* and nothing fails when a member is added |
-| **G-isa-no-vendor-branch** | `simulate/` and `planner/` contain no branch on a vendor string or an `ISA` member. Requires a static scan (AST or a allowlisted grep) of those two trees | ⛔ red — the previously cited test proves *extensibility* (next row), not the absence of a branch; `if target.vendor == "nvidia"` inside `simulate/` would pass it |
+| **G-isa-probe-coverage** | Every `ISA` member has an entry in `PROBES`, so "we support this silicon" is never a matrix entry without a way to observe it | ✅ `tests/targets/test_isa_contract.py::test_every_isa_member_has_a_probe` |
+| **G-isa-no-vendor-branch** | `simulate/` and `planner/` contain no branch on a vendor string or an `ISA` member. Requires a static scan (AST or a allowlisted grep) of those two trees | ✅ `tools/check_no_vendor_branches.py` (AST scan of `simulate/` and `planner/`) + `tests/targets/test_isa_contract.py::test_the_guarded_trees_branch_on_no_vendor_or_isa` and `::test_the_scanner_catches_a_planted_leak` |
 | **G-isa-extensibility** | Registering a new plugin changes the outcome *only* by being registered: the simulation output for an unchanged pool is byte-identical | ✅ `tests/simulate/test_simulate_efficiencies.py::test_registering_a_plugin_needs_no_edit_to_simulate` |
 | **G-isa-distribution** | Kernel packages are identified by distribution, not import name (an installed `flash-attn` does **not** satisfy `flash-attn-4`), and the hardware envelope is checked **before** any import | ✅ `tests/standards/test_kernel_backends.py::test_flash_attn_4_is_not_satisfied_by_a_flash_attn_install`, `::test_hardware_envelope_gates_flash_attention_4_before_any_import` — *pending generalisation* over every `KERNEL_BACKENDS` entry that declares an envelope |
-| **G-isa-totality** | `supports()` never raises for an absent wheel, an unsupported ISA or a below-envelope device | ⛔ red — the cited test covers only the absent wheel; the other two cases are unasserted |
+| **G-isa-totality** | `supports()` never raises for an absent wheel, an unsupported ISA or a below-envelope device | ✅ `tests/targets/test_isa_contract.py::test_ranking_is_total_for_a_target_below_every_envelope`, `::test_ranking_answers_for_every_registered_target`, `::test_every_registered_plugin_supports_is_a_bool_for_any_intent` |
 | **G-isa-provenance** | A target's tier is derived: a tier above `unverified` with no `source` folds down, for **every** tier, and `targets --status` follows a status that changes | ✅ `tests/planner/test_cli_taxonomy.py::test_a_target_with_no_source_cannot_claim_a_tier`, `::test_the_status_filter_is_derived_so_a_moved_status_changes_the_output` |
 | **G-isa-probe-not-measured** | A probe result can never be written as a `measured` record | ✅ `tests/targets/test_probes.py::test_probe_result_cannot_become_a_measured_record` |
-| **G-isa-adapters-declared-only** | All 23 `GPU_ADAPTERS` declare `arch_ready` or `vendor_claim`; none declares `measured` or `modelled` | ⛔ red — no test covers `gpu_adapters.py`; the gate exists because review finding 3 pointed out an ungated module |
-| **G-isa-review-documented** | `docs/l0-isa-design-review.md` exists; every **repo** path it names resolves; every row's `Rejected because` is non-empty; rows that are seams say `seam only`; rows for things we do not build say `not built` | ⛔ red — the document is a draft and the path/reason test does not exist yet |
+| **G-isa-adapters-declared-only** | All 23 `GPU_ADAPTERS` declare `arch_ready` or `vendor_claim`; none declares `measured` or `modelled` | ✅ `tests/targets/test_isa_contract.py::test_no_adapter_claims_to_be_measured` (the record gained a provenance field: `GpuAdapterSpec.status`, default `arch_ready`) |
+| **G-isa-review-documented** | `docs/l0-isa-design-review.md` exists; every **repo** path it names resolves; every row's `Rejected because` is non-empty; rows that are seams say `seam only`; rows for things we do not build say `not built` | ✅ `tests/standards/test_l0_isa_review_doc.py` (paths resolve, every row states a disposition and a reason, zero targets are `measured`) |
 | **G-isa-quant-fail-closed** | An edge numerics declaration with no matching `QuantId` fails closed by name (`unmapped_edge_numerics`) and is reported as a skipped candidate — never mapped to a near neighbour | ✅ `tests/planner/test_hybrid_fleet_e2e.py::test_a_declaration_we_cannot_price_fails_closed_by_name` |
 
-**6 of 11 gates green; 5 red.** The five red ones are the actual work this ticket buys: two static checks and
-three tests that hold an invariant the existing tests only gesture at.
+**11 of 11 gates green.** Five were red when this spec was indexed; closing them produced two new checks
+(`tools/check_no_vendor_branches.py` and the review-document gate) and three tests that hold invariants the
+earlier tests only gestured at. One of them found a real defect: `flashinfer`, `triton` and `torch-sdpa`
+declared no distribution, so their identity fell back to the import name.
 
 ## 5. Non-goals
 
