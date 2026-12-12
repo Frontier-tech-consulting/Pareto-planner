@@ -53,6 +53,10 @@ class GpuAdapterSpec:
     tier: GpuStackTier
     port_kind: AdapterPortKind
     supported_isas: tuple[ISA, ...]
+    #: Provenance of the *declaration*. An adapter describes what a vendor claims until a probe or a run
+    #: proves otherwise, so the conservative tier is the default and `G-isa-adapters-declared-only` forbids
+    #: anything stronger without a verification record.
+    status: str = "arch_ready"
     #: Minimum CUDA SM capability ``(major, minor)`` when hardware-gated.
     min_compute_capability: tuple[int, int] | None = None
     #: Tunable parameters exposed to ParetoPlanner sweeps and config diffs.

@@ -214,6 +214,7 @@ _FLASHINFER = KernelBackendSpec(
     key="flashinfer",
     pip_package="flashinfer-python",
     import_name="flashinfer",
+    distribution="flashinfer-python",
     stage_symbols=MappingProxyType(
         {
             StageIntent.PREFILL: (
@@ -243,6 +244,8 @@ _TRITON = KernelBackendSpec(
     key="triton",
     pip_package="triton",
     import_name="triton",
+    #: Triton's wheel is ``triton``; declared so identity never depends on the import name alone.
+    distribution="triton",
     stage_symbols=MappingProxyType({}),
     requires_isas=(ISA.CUDA, ISA.ROCM),
     min_compute_capability=None,
@@ -261,6 +264,8 @@ _TORCH_SDPA = KernelBackendSpec(
     key="torch-sdpa",
     pip_package="torch",
     import_name="torch",
+    #: ``torch`` the distribution, not ``torch`` the import — the same string, stated rather than implied.
+    distribution="torch",
     stage_symbols=MappingProxyType(
         {
             StageIntent.PREFILL: ("nn.functional.scaled_dot_product_attention",),
@@ -382,6 +387,15 @@ def stage_symbols_for(backend_key: str, intent: StageIntent) -> tuple[str, ...]:
         ``("bert_padding.unpad_input",)``. Empty when the backend does not serve that stage.
     """
     return _spec(backend_key).stage_symbols.get(intent, ())
+
+
+#: Import names declared by more than one kernel package — where the distribution, not the import, decides.
+_IMPORT_NAME_COLLISIONS: Mapping[str, int] = MappingProxyType(
+    {
+        name: sum(1 for spec in KERNEL_BACKENDS.values() if spec.import_name == name)
+        for name in {spec.import_name for spec in KERNEL_BACKENDS.values()}
+    }
+)
 
 
 def _installed_version(distribution: str) -> str | None:
@@ -718,9 +732,13 @@ def probe_kernel_backend(
     except (ImportError, ValueError):
         found = False
 
-    # Two distributions can share one import name (flash-attn / flash-attn-4). When the spec names a
-    # distribution, its metadata is authoritative: an FA-2 install must never satisfy FA-4.
-    if found and spec.distribution is not None and version_lookup(spec.distribution) is None:
+    # Two distributions can share one import name (``flash-attn`` / ``flash-attn-4`` both import as
+    # ``flash_attn``). Only in that case is the distribution's metadata *authoritative*: an FA-2 install must
+    # never satisfy FA-4. Every entry records its distribution, but for an unambiguous import name the
+    # metadata check would only add strictness (a findable import with missing metadata), and the probes are
+    # deliberately testable without installing anything — so the check is scoped to the ambiguous case.
+    ambiguous = _IMPORT_NAME_COLLISIONS.get(spec.import_name, 0) > 1
+    if found and ambiguous and spec.distribution is not None and version_lookup(spec.distribution) is None:
         found = False
 
     if found:

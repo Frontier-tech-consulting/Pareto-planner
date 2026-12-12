@@ -125,15 +125,23 @@ def test_mappings_satisfy_the_vendor_protocol_and_register_idempotently():
 
 
 def test_probe_degrades_cleanly_without_importing_and_names_the_platform():
-    # Injected finder + explicit platform tag: the result never depends on this machine.
+    # Injected finder + explicit platform tag + injected distribution metadata: the result never depends on
+    # this machine. The version lookup is injected because identity is by *distribution* — a findable import
+    # whose distribution is absent is an inconsistent install, and the probe now says so instead of passing.
     available = probe_kernel_backend(
-        "flashinfer", finder=lambda _name: object(), platform_tag="linux_x86_64"
+        "flashinfer",
+        finder=lambda _name: object(),
+        version_lookup=lambda _dist: "0.7.3",
+        platform_tag="linux_x86_64",
     )
     assert available.available is True
     assert available.reason == ""
 
     absent = probe_kernel_backend(
-        "flashinfer", finder=lambda _name: None, platform_tag="linux_x86_64"
+        "flashinfer",
+        finder=lambda _name: None,
+        version_lookup=lambda _dist: None,
+        platform_tag="linux_x86_64",
     )
     assert absent.available is False
     assert "requires a CUDA toolkit" in absent.reason
