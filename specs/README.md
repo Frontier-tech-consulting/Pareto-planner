@@ -40,6 +40,7 @@ green: the checker owns the gate side, the ticket's acceptance list is the human
 | 03 | [03-edge-sdk-layer](03-edge-sdk-layer/SPEC.md) | L4 | W1 | IMPLEMENTED (core) | 15/15 ✅ | [DECISIONS](03-edge-sdk-layer/DECISIONS.md) | gemini-4-neon edge review, 2026-12-02, 21 findings — triage in [00-core/DECISIONS.md](00-core/DECISIONS.md) and [SPEC §8a](03-edge-sdk-layer/SPEC.md) |
 | 13 | [13-runtime-middle-layer](13-runtime-middle-layer/SPEC.md) | L1 | W1 | IN PROGRESS | 16/16 | [DECISIONS](13-runtime-middle-layer/DECISIONS.md) | gemini-4-neon, 2026-12-05, 10 findings (slice S2); gemini-4-hydrogen, 2026-12-06, 11 findings (S2.1 review, triaged); gemini-4-hydrogen, 2026-12-07, 7 findings (S2.3 seam, all fixed) |
 | 14 | [14-e2e-inference-benchmark](14-e2e-inference-benchmark/SPEC.md) | L1–L4 | W1 | IN PROGRESS | 7 gates | [DECISIONS](14-e2e-inference-benchmark/DECISIONS.md) | gemini-4-neon, 2026-12-07 (flex tier) — plan from MLPerf v6.1 / Modular MAX / llm-d / Qualcomm AI Hub methodologies |
+| 15 | [15-l0-isa](15-l0-isa/SPEC.md) | L0 (vocabulary contract) | W1 | IN PROGRESS | 6/11 | [DECISIONS](15-l0-isa/DECISIONS.md) | gemini-4-hydrogen, 2026-12-09 (medium, flex tier), 16 findings — all accepted; 5 gates still red (probe coverage, vendor-branch scan, totality, adapters-declared-only, review document) |
 
 Review artifacts under `docs/reviews/` were removed in the v0.1 cleanup, so the `Gating review` column
 names the review (model, date, findings) and the triage itself lives in the linked `DECISIONS.md`.
