@@ -101,3 +101,26 @@ heading — using it here would be a status upgrade without evidence, the one th
 **What flips to `IMPLEMENTED`.** When `G-isa-probe-coverage`, `G-isa-no-vendor-branch`, `G-isa-totality`,
 `G-isa-adapters-declared-only` and `G-isa-review-documented` are green, the index cell becomes `11/11 ✅` and the
 SPEC header `IMPLEMENTED`. Nothing else changes.
+
+## 2026-12-09 — second review (`gemini-4-hydrogen`, medium, flex): 4 blockers, 3 majors, 2 minors — all fixed
+
+The deliverable was reviewed **after** its gates went green, on the principle that a gate closing is a claim, not
+a proof. Nine findings, all verified against the code, all accepted.
+
+| # | Sev | Finding | Verdict | Fix |
+|---|---|---|---|---|
+| 1 | BLOCKER | the review document had a **stray broken table row** (a fragment beginning `— **adopted**`), and **7 of its 11 repo paths were unprefixed** (`targets/backends.py`), so the path gate's regex never checked them | **ACCEPT** — the gate was checking 4 paths and claiming all | row repaired; every path prefixed; the gate's regex now includes `tools/` |
+| 2 | BLOCKER | the distribution check was scoped to import-name **collisions**, so `flashinfer`, `triton` and `torch-sdpa` still resolved by import name — the opposite of §2/§4's claim | **ACCEPT.** The first attempt at this fix broke four tests, and I scoped the check instead of fixing the tests. That was backwards: a guarantee that holds *sometimes* is not a guarantee | check enforced for **every** declared distribution; the four plugin tests now inject `version_lookup` (already a constructor parameter, so plumbing cost nothing) |
+| 3 | BLOCKER | the SPEC header said the status "flips to `IMPLEMENTED` in this PR" while it stayed `IN PROGRESS`; `G-isa-distribution` was marked ✅ with a *pending generalisation* note | **ACCEPT** | header now states why `IN PROGRESS` is deliberate; the distribution gate's note is gone because the generalisation test exists |
+| 4 | MAJOR | the vendor-branch scan missed `match`/`case`, vendor-keyed dispatch dicts, and a dotted `targets.ISA.CUDA` | **ACCEPT — and the dotted form escaped my first fix too**, until its own negative test caught it | scanner now walks the whole attribute chain and inspects `MatchValue` and `Dict` keys; the negative test plants all three |
+| 5 | MAJOR | `GpuAdapterSpec.status` was an untyped `str` with a default, so `"bogus"` was accepted; the gate only blacklisted `measured`/`modelled` | **ACCEPT** | typed as `Provenance` (the trust lattice), so a typo cannot be stored; the default stays the weakest tier, with the reason stated |
+| 6 | MAJOR | the totality test used **one** target and **one** backend | **ACCEPT** — it proved nothing about NPU, Metal, or a below-envelope device, which are the cases the gate names | loops the whole `TARGETS × BACKENDS × StageIntent × plugin` matrix |
+| 7 | MINOR | probe coverage checked key membership, so a non-callable stub would pass | **ACCEPT** | asserts `callable(PROBES[member])` |
+| 8 | MINOR | the "no measurement claimed" check matched prose substrings, so a rewording would break it and a real claim elsewhere would pass | **ACCEPT** | derives from `TARGETS`: if a target ever becomes `measured`, the document must name it |
+| 9 | MINOR | the document still said "DRAFT FOR REVIEW — not committed", and one row mixed a `not built` marker with a Spec 13 path | **ACCEPT** | header states it is delivered; the KV row now separates *what we do not build* from *where Spec 13's equivalent lives* |
+
+**Rejected:** none. Findings 1 and 4 are the two I would have missed: a stray line in a table, and a scanner that
+caught two of the three escape forms I tested. Both are exactly what a second pair of eyes is for.
+
+**Consequence recorded.** The review cost ~15 k prompt tokens on flex; it found a gate that checked 4 of 11 paths
+and a scanner that missed a dispatch table. Neither is visible from a green CI run.

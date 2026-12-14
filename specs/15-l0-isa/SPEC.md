@@ -1,8 +1,10 @@
 # Spec 15 — L0/ISA contract: the hardware and kernel vocabulary every other layer keys on
 
 **Layer:** L0 (vocabulary contract — distinct from 01's L0 *authoring*) · **Wave:** W1
-**Status:** IN PROGRESS — all 11 gates are green; the status flips to `IMPLEMENTED` in the same PR that
-adds the gate work, which is this one
+**Status:** IN PROGRESS — 11/11 gates green. The status stays `IN PROGRESS` on purpose: two scope questions
+(§6.3 whether `GPU_ADAPTERS` belongs here, §6.4 whether #16 splits) are genuinely unsettled, and `IMPLEMENTED`
+would claim they are closed. `tools/check_spec_index.py` permits `11/11` under `IN PROGRESS`; flipping to
+`IMPLEMENTED` additionally requires a per-row `Status` column.
 **Home:** `src/paretoplanner/targets/` (ISA, presets, backends, gpu_adapters, probes) ·
 `src/paretoplanner/standards/kernel_backends.py` (`StageIntent` itself is Spec 13's; consumed here) ·
 `docs/l0-isa-design-review.md` (the #16 artifact)
@@ -89,7 +91,7 @@ were cited against tests that would have passed even if the property were violat
 | **G-isa-probe-coverage** | Every `ISA` member has an entry in `PROBES`, so "we support this silicon" is never a matrix entry without a way to observe it | ✅ `tests/targets/test_isa_contract.py::test_every_isa_member_has_a_probe` |
 | **G-isa-no-vendor-branch** | `simulate/` and `planner/` contain no branch on a vendor string or an `ISA` member. Requires a static scan (AST or a allowlisted grep) of those two trees | ✅ `tools/check_no_vendor_branches.py` (AST scan of `simulate/` and `planner/`) + `tests/targets/test_isa_contract.py::test_the_guarded_trees_branch_on_no_vendor_or_isa` and `::test_the_scanner_catches_a_planted_leak` |
 | **G-isa-extensibility** | Registering a new plugin changes the outcome *only* by being registered: the simulation output for an unchanged pool is byte-identical | ✅ `tests/simulate/test_simulate_efficiencies.py::test_registering_a_plugin_needs_no_edit_to_simulate` |
-| **G-isa-distribution** | Kernel packages are identified by distribution, not import name (an installed `flash-attn` does **not** satisfy `flash-attn-4`), and the hardware envelope is checked **before** any import | ✅ `tests/standards/test_kernel_backends.py::test_flash_attn_4_is_not_satisfied_by_a_flash_attn_install`, `::test_hardware_envelope_gates_flash_attention_4_before_any_import` — *pending generalisation* over every `KERNEL_BACKENDS` entry that declares an envelope |
+| **G-isa-distribution** | Kernel packages are identified by distribution, not import name — enforced for *every* entry that declares one, not only where two names collide — and the hardware envelope is checked **before** any import | ✅ `tests/standards/test_kernel_backends.py::test_flash_attn_4_is_not_satisfied_by_a_flash_attn_install`, `::test_hardware_envelope_gates_flash_attention_4_before_any_import`, and `tests/targets/test_isa_contract.py::test_all_kernel_packages_declare_a_distribution_and_an_envelope` (generalised over every entry) |
 | **G-isa-totality** | `supports()` never raises for an absent wheel, an unsupported ISA or a below-envelope device | ✅ `tests/targets/test_isa_contract.py::test_ranking_is_total_for_a_target_below_every_envelope`, `::test_ranking_answers_for_every_registered_target`, `::test_every_registered_plugin_supports_is_a_bool_for_any_intent` |
 | **G-isa-provenance** | A target's tier is derived: a tier above `unverified` with no `source` folds down, for **every** tier, and `targets --status` follows a status that changes | ✅ `tests/planner/test_cli_taxonomy.py::test_a_target_with_no_source_cannot_claim_a_tier`, `::test_the_status_filter_is_derived_so_a_moved_status_changes_the_output` |
 | **G-isa-probe-not-measured** | A probe result can never be written as a `measured` record | ✅ `tests/targets/test_probes.py::test_probe_result_cannot_become_a_measured_record` |

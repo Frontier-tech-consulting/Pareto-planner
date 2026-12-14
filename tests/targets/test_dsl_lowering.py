@@ -87,7 +87,10 @@ def test_flashinfer_plugin_imports_the_package_and_reports_observed_capabilities
         return _fake_flashinfer()
 
     plugin = FlashInferLoweringPlugin(
-        importer=_importer, finder=lambda _n: object(), platform_tag="linux_x86_64"
+        importer=_importer,
+        finder=lambda _n: object(),
+        version_lookup=lambda _dist: "0.7.3",
+        platform_tag="linux_x86_64",
     )
     plan = plugin.lower(L4, VLLM, StageIntent.PREFILL)
 
@@ -113,6 +116,7 @@ def test_supports_is_total_so_a_missing_wheel_falls_through_instead_of_raising()
         FlashInferLoweringPlugin(
             importer=lambda _n: _fake_flashinfer(),
             finder=lambda _n: object(),
+            version_lookup=lambda _dist: "0.7.3",
             platform_tag="linux_x86_64",
         ),
         BackendEfficiencyPlugin(),
@@ -204,7 +208,10 @@ def test_torch_sdpa_plugin_probes_real_backend_switches():
     )
     module.get_float32_matmul_precision = lambda: "high"
     plugin = TorchSdpaLoweringPlugin(
-        importer=lambda _n: module, finder=lambda _n: object(), platform_tag="macosx_arm64"
+        importer=lambda _n: module,
+        finder=lambda _n: object(),
+        version_lookup=lambda _dist: "2.15.0",
+        platform_tag="macosx_arm64",
     )
     plan = plugin.lower(L4, VLLM, StageIntent.PREFILL)
     assert "flash_sdp_enabled:True" in plan.capabilities
@@ -219,7 +226,10 @@ def test_torch_sdpa_plugin_probes_real_backend_switches():
 def test_registry_orders_specialised_plugins_before_the_fallback_and_rejects_duplicates():
     registry = _registry_with(
         BackendEfficiencyPlugin(),
-        FlashInferLoweringPlugin(finder=lambda _n: object(), platform_tag="linux_x86_64"),
+        FlashInferLoweringPlugin(
+            finder=lambda _n: object(), version_lookup=lambda _d: "0.7.3",
+            platform_tag="linux_x86_64",
+        ),
     )
     assert registry.registered()[0] == "flashinfer-paged-kv"
     assert registry.registered()[-1] == "backend-efficiency"
@@ -336,7 +346,10 @@ def test_triton_is_probe_only_and_reachable_through_the_registry_hook():
     module = types.ModuleType("triton")
     module.__version__ = "3.9.0"
     plugin = TritonLoweringPlugin(
-        importer=lambda _n: module, finder=lambda _n: object(), platform_tag="linux_x86_64"
+        importer=lambda _n: module,
+        finder=lambda _n: object(),
+        version_lookup=lambda _dist: "3.9.0",
+        platform_tag="linux_x86_64",
     )
     assert plugin.probe_only is True
     assert plugin.supported_intents == ()
