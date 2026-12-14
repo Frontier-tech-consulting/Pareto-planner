@@ -1,16 +1,16 @@
-# Spec 02 — ZML / LLMD Cross-ISA Benchmark & Heterogeneous Cluster Allocation
+# Spec 02 — Building the Pareto-planner infrastructure agnostic to the end metal infrastructure based on the nature / infra setup.
 
-**Layer:** L0–L3 (compile → runtime → serving → allocation) · **Wave:** W1
+**Layer:** L0–L3 (compile → runtime → serving → allocation) ·
+**Wave:** W1
 **Status:** IN PROGRESS (SPEC — no code written against this spec yet)
-**Upstream verified:** `github.com/zml/zml` (Apache-2.0) · `zml.ai/posts/llmd/` · `zml.ai/llmd/` ·
+
+**References:**
+1. `github.com/zml/zml` (Apache-2.0) · 
+2. `zml.ai/posts/llmd/` · `zml.ai/llmd/` ·
 `docs/learn/concepts.md` · `docs/tutorials/getting_started.md` · `docs/howtos/deploy_on_server.md` ·
 `examples/llm/README.md` · `github.com/llm-d/llm-d` · `slurm.schedmd.com/heterogeneous_jobs.html` · `slurm.schedmd.com/gres.html`
-**Framework linkage:** registers `RuntimeBackend{zml-native, llmd}`, one `ServingPort`
-adapter, a `SlurmExecutionPlane` (L3), and supplies the measured cross-ISA calibration
-set for `simulate/calibrate.py`.
 
----
-
+**Architecture overview of the solution:** 
 ## 0. Disambiguation — resolved with evidence
 
 Two projects are routinely abbreviated "llmd". Both READMEs were read; they are
@@ -31,15 +31,31 @@ recursive JSON-AST assertion (per Gemini review #20 — not `grep`).
 
 ---
 
-## 1. What ZML actually is — the facts that shape this spec
+## 1. How the Pareto-planner can implement its workflow ofllowing Zml architecture
+
+### 1.0 Cross-ISA contract and profiler hooks
+
+The ISA/backend vocabulary this section assumes is **Spec 15's** (`ISA`, `RuntimeBackend`, `QuantId`, kernel
+identity by distribution in `targets/backends.py` and `standards/kernel_backends.py`); kernel authoring and the
+per-kernel parity/IR gates are **Spec 01's**. This spec owns neither — it owns the *benchmark matrix* built on
+top, which is why there is no base class here to define.
+
+What is genuinely missing is profiling capture: no Nsight Compute or `rocprof` integration exists in this
+repository. That is a task, not prose.
+
+- [ ] Add Nsight Compute and `rocprof` capture hooks to the kernel profiler — gate: the profiler emits
+  schema-valid JSON from mocked tool output, so CI runs without a GPU.
+
+registers `RuntimeBackend{zml-native, llmd}`, one `ServingPort` adapter, a `SlurmExecutionPlane` (L3), and supplies the measured cross-ISA calibration set for `simulate/calibrate.py`.
+---
+
 
 ### 1.1 Model lifecycle (`docs/learn/concepts.md`)
 
 Eight phases, distinct types:
 
 ```
-Shape → Model struct (Tensor) → Executable (compiled) → Bufferized(Model) (Buffer)
-      → call() → Slice (host)
+Model files / description huggingface/Pytorch etc. → Model struct (Tensor) → Executable (compiled) → Bufferized(Model) (Buffer) → call() → Slice (host).
 ```
 
 Two upstream-stated consequences:
@@ -62,6 +78,18 @@ Verified they differ; a single global matrix would produce false infeasibilities
 | `zmlai/llmd` | **Qwen 2/3/3.5/3.6** (dense+MoE), **Gemma 3/4** (dense+MoE), **LFM2.5**, **Mistral 3/Ministral**, **Llama 2/3** | **not** DeepSeek, Kimi, GLM, MiniMax, StepFun |
 
 ### 1.3 Attention backend is a first-class axis
+### 1.3a ROCm portability — deliberately no HIP shim
+
+Do **not** build a hand-written HIP capability layer. Two reasons, both checkable in this repository: ZML lowers
+`stablehlo` to ROCm directly, and Spec 01's Triton kernels already cover CUDA and ROCm from one source. A second
+portability layer would be a second place for the two to disagree.
+
+ROCm appears here only as targets — `amd/cdna3-mi300x` and `amd/cdna4-mi355x`, both `vendor_claim` in
+`targets/presets.py` and probed through `targets/probes.py` — resolved by Spec 15's `(isa, engine, attn, quant)`
+matrix, where `attn=cute` is infeasible on ROCm.
+
+Gate: the feasibility matrix must reject `(isa=rocm, attn=cute)` with a named reason rather than silently
+downgrading, and accept `(isa=rocm, attn=stablehlo)`.
 
 ```
 --backend=<stablehlo|cute|nki|metal>   # auto-selected if omitted
@@ -86,8 +114,19 @@ Requesting `cute` on sm < 8.0 is **infeasible**, never a silent downgrade.
 | Apple Metal | ❌ none | `brew install zml/zml/llmd` | 140 MB |
 | CPU | default; `:cpu=false` skips | — | — |
 
+### 1.4a Edge targets are evaluated under Spec 14, not here
+
+Cross-compiled edge artefacts (`@zml//platforms:linux_arm64`, `:macos_arm64`) and the edge backends already
+registered in `targets/backends.py` (`litert-lm`, `llamacpp-*`, `mlx`, `onnxruntime`, `qai-hub`) do not go through
+the Slurm L3 path at all — they are single-device or SSH-local runs, and their scenarios (S5/S6) and engagement
+proofs live in **Spec 14**.
+
+The boundary: this spec allocates a *cluster*; Spec 14 measures a *device*. A record from one must not be
+compared against the other, which is why the `scope` field distinguishes them.
+
 Cross-compile: `@zml//platforms:linux_amd64`, `:linux_arm64`, `:macos_arm64`.
 Deploy = zstd TAR (`mtree_spec` + `tar`) → `scp` → unpack.
+
 
 **Asymmetry:** `zml-native` reaches Trainium but not Metal; LLMD reaches Metal but
 not Trainium. Complementary, not redundant — the justification for two backends.
@@ -134,10 +173,22 @@ for environment in {edge, single-node, rack}:
 | `intel/*` (B70) | `llmd` oneapi only | `stablehlo` | **the differentiator** |
 
 ### 3.3 Tier 3 — Rack / multi-node (L3)
+### 3.4 Metrics boundary — prefill, decode, agentic; not training
+
+Prefill is measured as TTFT, decode as TPOT and tok/s, and agentic workflows by completed trajectory — all three
+are **Spec 14's** definitions, adopted here by reference. There is no InferenceX harness in this repository, so
+"take the motivation from InferenceX" cannot mean "reuse its numbers".
+
+Training is explicitly **out of scope**: `llmd` and `zml-native` are inference-only adapters, and mixing a
+training throughput into a serving frontier would compare two different machines.
+
+Gate: a benchmark record must carry `ttft_ms`, `tpot_ms`/`tok_per_s` and a `provenance`, and must not carry a
+dollar-cost field — this spec measures the node, it does not price it.
+
 
 | We measure | We must not claim |
 |---|---|
-| per-node tok/s → rack `$/1M` under `sovereign_capex` | a *measured* rack number |
+| per-node tok/s, TTFT, TPOT, agentic workflow tasks and throughout |  a $ cost figure on the benchmark |
 
 LLMD does **tensor/expert** parallelism only — no pipeline parallelism (upstream:
 "more control… in the near future"), no cross-node router. So Tier 3 is
@@ -146,7 +197,22 @@ LLMD does **tensor/expert** parallelism only — no pipeline parallelism (upstre
 ---
 
 ## 4. Heterogeneous cluster allocation — Slurm and alternatives
+### 4.0 Is Slurm required? Yes for L3, no for single-node
 
+**Decision.** Slurm is required for the L3 multi-node heterogeneous case and **not** required for single-node or
+single-device runs:
+
+- *required* — the target clusters are sovereign on-prem installs where Slurm is the scheduler and `hetjob` is
+  the primitive that matches "prefill pool + decode pool". Kubernetes is deferred to Spec 08.
+- *not required* — a single node runs containers directly (`infra/` will grow a local plane; today only the
+  `LocalExecutionPlane` concept exists).
+
+**What exists today: nothing.** `src/paretoplanner/infra/` contains only `__init__.py` — there is no
+`SlurmExecutionPlane`. The minimal viable setup is one file and one gate:
+
+- [ ] Implement a minimal `SlurmExecutionPlane` in `src/paretoplanner/infra/slurm.py`: render `sbatch` with
+  `--gres=gpu:<type>:<n>` and a `hetjob` split for a prefill/decode pair — gate: unit test renders a deterministic
+  script from a target preset, with no cluster access.
 This section is the "how do we actually get these GPUs" layer. It is where the
 vertical becomes executable, and it is where most benchmark plans quietly lie
 about what hardware they had.
@@ -209,6 +275,14 @@ srun run.app
 - Sensitive to `SchedulerParameters=whole_hetjob` semantics for cancel/hold.
 
 ### 4.3 GRES: how "which GPU is it" becomes non-negotiable
+### 4.3a Kubernetes vGPU schedulers are out of scope for this section
+
+HAMi (`hami.dev`) is a Kubernetes vGPU **device plugin**, not a Slurm GRES/MPS mechanism, and no HAMi code exists
+in this repository. Mentioning it here would imply a scheduling path this spec does not have.
+
+Any K8s vGPU or `llm-d` routing evaluation belongs to **Spec 08**. Boundary check: no `hami` dependency or hook
+may appear under `src/paretoplanner/infra/`.
+
 
 From `slurm.schedmd.com/gres.html`:
 
@@ -302,6 +376,15 @@ when `enforce-links` was used, `config["links_verified"]=true`. A TP number
 without that field is not admissible evidence — it cannot be reproduced.
 
 ### 4.5 Node grouping — `topology/block`
+### Detecting GPU sharing mode (whole / MPS / MIG)
+
+Partitioning is the quiet way a benchmark compares two different machines: an MPS-partitioned run measured
+against a whole-GPU run looks like a software win. Detection belongs in the probe layer, and the comparison must
+fail closed.
+
+- [ ] Extend `src/paretoplanner/targets/probes.py` to report the sharing mode (`whole` / `mps` / `mig`) and node
+  topology metadata — gate: unit tests with a mocked MPS/MIG environment emit `sharing_mode`, and a comparison of
+  two records with different modes fails rather than averages them.
 
 `ChunkSizes` groups *devices within a node*. Grouping *nodes* is the
 `topology/block` plugin's job (`BlockSizes` in `topology.conf`). For a rack
@@ -470,7 +553,18 @@ legitimate use is a **sanity band**: a 10× gap means our harness is broken.
 ---
 
 ## 6. Libraries required to build the base (v5 §08 socle)
+### Packaging boundary: monorepo for specs and adapters, containers for runtimes
 
+**Decision.** Keep the specs and the lightweight Python adapters in this monorepo (one `pyproject.toml`, extras per
+capability). **Do not** install the heavy L0/L2 runtimes (ZML + Bazel, vLLM, SGLang, LLMD) into the development
+virtualenv: their CUDA/ROCm/Bazel requirements conflict with each other and with a laptop, and a benchmark harness
+that cannot be reproduced is not a benchmark. Those live as pinned container digests that the harness launches.
+
+The dependency table above must therefore distinguish **implemented** from **unbuilt** — today `zml-native`,
+`infra/` and `serving/` are the latter.
+
+- [ ] Tag every row of the dependency table as implemented or unbuilt against `targets/backends.py`, `infra/` and
+  `serving/` — gate: a CI check fails if a row claims an adapter that the registry does not contain.
 | Layer | Library | Role | Wave |
 |---|---|---|---|
 | **L0** | **Triton** | kernels, CUDA+ROCm one source | now (Spec 01) |
@@ -496,7 +590,18 @@ runner, cost model, gates, or plotter.
 ---
 
 ## 7. Implementation phases
+### What is built today, and what S1..Sn actually are
 
+**All S1..Sn tasks below are UNBUILT.** `src/paretoplanner/serving/` and `src/paretoplanner/infra/` contain only
+`__init__.py`, and `zml-native` is absent from `targets/backends.py`. The previous note ("some tasks are already
+done, verify") was wrong, and this line replaces it.
+
+Each `S<n>` is therefore a ticket, not a checklist item, and the first one is the boundary test for the rest:
+
+- [ ] **S1** Implement `LlmdServingAdapter` at `src/paretoplanner/serving/llmd.py` — render the `docker run` with a
+  pinned digest, `--shm-size`, the per-ISA device flags, and `HF_TOKEN`; and register `zml-native` in
+  `targets/backends.py` — gate: adapter unit tests pass against a mock transport, and a real `measured` record is
+  only produced on a live run (the `vllm-endpoint`/`modal-*` gates).
 **S1 — Harness skeleton, one backend, one ISA.**
 `serving/llmd.py` (`LlmdServingAdapter`: `launch()` renders `docker run` with a
 pinned **digest**, `--shm-size=256GB`, `--gpus=all` / `--device=/dev/kfd
