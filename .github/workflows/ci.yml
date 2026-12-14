@@ -68,6 +68,29 @@ jobs:
           uv sync --extra dev
           uv run python tools/check_commit_tickets.py --base "origin/${BASE_REF}" --head HEAD
 
+      # SDD enforcement, part 1: a PR that says `Closes #N` must have ticked #N's checklist. #31 was closed with
+      # 0 of 6 boxes ticked and four of the six measurably false; the claim is checkable, so it is checked.
+      - name: A closing claim needs a complete ticket
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          uv run python tools/check_ticket_completion.py --body-file "$RUNNER_TEMP/pr-body.md" --gh
+
+      # SDD enforcement, part 2: spec first, code second. A change under src/paretoplanner/<module>/ must touch
+      # specs/** or cite the spec that governs it.
+      - name: Source changes cite a spec
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          uv run python tools/check_spec_before_code.py --base "origin/${BASE_REF}" --head HEAD \
+            --body-file "$RUNNER_TEMP/pr-body.md"
+
   # One fast job for every static gate: the spec ladder, provenance, and lint.
   # They share one sync, so the PR has one place that says "the invariants hold".
   static:
