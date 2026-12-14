@@ -12,8 +12,11 @@ What counts as a branch (deliberately narrow, so the check is not noisy):
   (``"nvidia"``, ``"amd"``, ``"qualcomm"``, ``"apple"``, ``"intel"``);
 * a comparison against an ``ISA`` member (``ISA.CUDA``, ``"cuda"`` on a value known to be an ISA).
 
-What does **not** count: naming a vendor in a docstring, a comment, a log line, a mapping key used to build a
-table, or a ``Literal[...]`` type — all of those are vocabulary, not behaviour.
+What also counts, because each is a branch written in another shape: ``match``/``case`` on a vendor,
+a dispatch dict keyed by vendor, and a dotted member chain (``targets.ISA.CUDA``).
+
+What does **not** count: naming a vendor in a docstring, a comment, a log line, or a ``Literal[...]`` type —
+those are vocabulary, not behaviour.
 
 Usage::
 
@@ -76,13 +79,23 @@ def _constant_str(node: ast.AST | None) -> str | None:
 
 
 def _isa_member(node: ast.AST) -> str | None:
-    """``ISA.CUDA`` / ``isa.CUDA`` → ``"cuda"``; anything else → ``None``."""
-    if (
-        isinstance(node, ast.Attribute)
-        and isinstance(node.value, ast.Name)
-        and node.value.id.lower() == "isa"
-        and node.attr.lower() in ISA_MEMBERS
-    ):
+    """``ISA.CUDA``, ``isa.CUDA``, ``targets.ISA.CUDA`` → ``"cuda"``; anything else → ``None``.
+
+    The chain is walked rather than assuming one level, because `targets.ISA.CUDA` is just as much a branch on
+    an ISA as the bare name — and an escaping form is how a leak survives a gate.
+    """
+    if not isinstance(node, ast.Attribute) or node.attr.lower() not in ISA_MEMBERS:
+        return None
+    # Walk the whole chain: `ISA.CUDA`, `isa.CUDA` and `targets.ISA.CUDA` are the same branch. Checking only
+    # the outermost owner missed the dotted form entirely (found by its own negative test).
+    chain: list[str] = []
+    owner: ast.AST = node.value
+    while isinstance(owner, ast.Attribute):
+        chain.append(owner.attr.lower())
+        owner = owner.value
+    if isinstance(owner, ast.Name):
+        chain.append(owner.id.lower())
+    if "isa" in chain:
         return node.attr.lower()
     return None
 
@@ -127,6 +140,17 @@ def scan_source(path: Path, *, root: Path) -> list[Finding]:
             operands = [node.left, *node.comparators]
         elif isinstance(node, ast.If) and isinstance(node.test, ast.BoolOp):
             operands = list(node.test.values)
+        elif isinstance(node, ast.Match):
+            # `match target.vendor: case "nvidia": ...` dispatches on a vendor just as surely as `if`.
+            operands = [
+                pattern.value
+                for case in node.cases
+                for pattern in [case.pattern]
+                if isinstance(pattern, ast.MatchValue)
+            ]
+        elif isinstance(node, ast.Dict):
+            # `{"nvidia": fn}[target.vendor]` is a dispatch table, i.e. a branch written as data.
+            operands = [key for key in node.keys if key is not None]
         for operand in operands:
             classified = _classify(operand)
             if classified is None:

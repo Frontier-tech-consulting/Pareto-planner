@@ -25,6 +25,7 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Literal
 
+from paretoplanner.runtime.kv_cache import Provenance
 from paretoplanner.targets.isa import ISA, ISATarget
 from paretoplanner.targets.presets import get as get_target
 
@@ -53,10 +54,10 @@ class GpuAdapterSpec:
     tier: GpuStackTier
     port_kind: AdapterPortKind
     supported_isas: tuple[ISA, ...]
-    #: Provenance of the *declaration*. An adapter describes what a vendor claims until a probe or a run
-    #: proves otherwise, so the conservative tier is the default and `G-isa-adapters-declared-only` forbids
-    #: anything stronger without a verification record.
-    status: str = "arch_ready"
+    #: Provenance of the *declaration*. Typed as the trust lattice so a typo (`"bogus"`, `"measured "`) cannot
+    #: be stored at all — an untyped string let one through, found by review. The default is the **weakest**
+    #: tier an adapter can honestly carry: until a probe or a run proves otherwise, an adapter is a claim.
+    status: Provenance = "arch_ready"
     #: Minimum CUDA SM capability ``(major, minor)`` when hardware-gated.
     min_compute_capability: tuple[int, int] | None = None
     #: Tunable parameters exposed to ParetoPlanner sweeps and config diffs.

@@ -389,15 +389,6 @@ def stage_symbols_for(backend_key: str, intent: StageIntent) -> tuple[str, ...]:
     return _spec(backend_key).stage_symbols.get(intent, ())
 
 
-#: Import names declared by more than one kernel package — where the distribution, not the import, decides.
-_IMPORT_NAME_COLLISIONS: Mapping[str, int] = MappingProxyType(
-    {
-        name: sum(1 for spec in KERNEL_BACKENDS.values() if spec.import_name == name)
-        for name in {spec.import_name for spec in KERNEL_BACKENDS.values()}
-    }
-)
-
-
 def _installed_version(distribution: str) -> str | None:
     """Version of an installed distribution, or ``None`` when it is not installed.
 
@@ -732,13 +723,12 @@ def probe_kernel_backend(
     except (ImportError, ValueError):
         found = False
 
-    # Two distributions can share one import name (``flash-attn`` / ``flash-attn-4`` both import as
-    # ``flash_attn``). Only in that case is the distribution's metadata *authoritative*: an FA-2 install must
-    # never satisfy FA-4. Every entry records its distribution, but for an unambiguous import name the
-    # metadata check would only add strictness (a findable import with missing metadata), and the probes are
-    # deliberately testable without installing anything — so the check is scoped to the ambiguous case.
-    ambiguous = _IMPORT_NAME_COLLISIONS.get(spec.import_name, 0) > 1
-    if found and ambiguous and spec.distribution is not None and version_lookup(spec.distribution) is None:
+    # Identity is by **distribution**, never by import name: ``flash-attn`` and ``flash-attn-4`` both import
+    # as ``flash_attn``, so an FA-2 install must never satisfy FA-4 — and the same rule is applied everywhere
+    # rather than only where two packages collide, because a guarantee that holds "sometimes" is not one.
+    # The probes stay testable without installing anything: ``version_lookup`` is injectable (and the tests
+    # inject it), so strictness costs no testability.
+    if found and spec.distribution is not None and version_lookup(spec.distribution) is None:
         found = False
 
     if found:

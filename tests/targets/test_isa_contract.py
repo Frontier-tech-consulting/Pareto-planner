@@ -26,7 +26,7 @@ from paretoplanner.standards.kernel_backends import (
     KERNEL_BACKENDS,
     rank_backends_for_target,
 )
-from paretoplanner.targets import GPU_ADAPTERS, ISA, PROBES, TARGETS, get, get_backend
+from paretoplanner.targets import BACKENDS, GPU_ADAPTERS, ISA, PROBES, TARGETS
 from paretoplanner.targets.dsl_lowering import DEFAULT_REGISTRY
 
 pytestmark = pytest.mark.unit
@@ -39,6 +39,9 @@ from tests._helpers.paths import REPO_ROOT  # noqa: E402 - after the imports abo
 def test_every_isa_member_has_a_probe():
     """`PROBES` covers 10 of 10 members *today*; nothing failed when a member was added, which is the defect."""
     uncovered = sorted(member.value for member in ISA if member not in PROBES)
+    # A key present but holding something un-callable would satisfy a membership check and observe nothing.
+    not_callable = sorted(member.value for member in ISA if member in PROBES and not callable(PROBES[member]))
+    assert not not_callable, f"ISA probes that are not callable: {not_callable}"
     assert not uncovered, (
         f"ISA members with no probe: {uncovered}. A member we cannot observe must not exist, because every "
         "target on it claims a capability nobody can check."
@@ -135,13 +138,21 @@ def test_ranking_names_its_candidates_for_an_unknown_target():
     assert "nvidia/ada-l4" in str(err.value)
 
 
-def test_every_registered_plugin_supports_is_a_bool_for_any_intent():
-    """`supports()` is a predicate: for a real target/backend it must answer, never explode."""
-    target, backend = get("nvidia/ada-l4"), get_backend("vllm")
-    for intent in StageIntent:
-        for plugin in DEFAULT_REGISTRY.plugins_for_all():
-            answer = plugin.supports(target, backend, intent)
-            assert isinstance(answer, bool), f"{plugin.key} returned {type(answer).__name__}"
+def test_every_registered_plugin_supports_is_a_bool_across_the_whole_matrix():
+    """`supports()` is a predicate: for *any* target/backend/intent it must answer, never explode.
+
+    The first version used one target (an L4) and one backend (vLLM), which proved nothing about the cases the
+    gate is about — an NPU target, a Metal target, a below-envelope device. Review finding.
+    """
+    for target_key, target in TARGETS.items():
+        for backend_key, backend in BACKENDS.items():
+            for intent in StageIntent:
+                for plugin in DEFAULT_REGISTRY.plugins_for_all():
+                    answer = plugin.supports(target, backend, intent)
+                    assert isinstance(answer, bool), (
+                        f"{plugin.key} returned {type(answer).__name__} for "
+                        f"{target_key}/{backend_key}@{intent.value}"
+                    )
 
 
 def test_all_kernel_packages_declare_a_distribution_and_an_envelope():

@@ -32,7 +32,7 @@ def test_the_document_exists(text: str):
 
 
 def test_every_repo_path_it_names_resolves(text: str):
-    paths = set(re.findall(r"`((?:src|docs|tests|specs)/[A-Za-z0-9_./-]+)`", text))
+    paths = set(re.findall(r"`((?:src|docs|tests|specs|tools)/[A-Za-z0-9_./-]+)`", text))
     assert paths, "the document must name the files it describes"
     missing = sorted(path for path in paths if not (REPO_ROOT / path).is_file())
     assert not missing, f"named paths that do not exist: {missing}"
@@ -59,5 +59,14 @@ def test_the_row_kinds_are_used_as_the_document_defines_them(text: str):
 
 
 def test_the_document_does_not_claim_a_measurement(text: str):
-    """`measured` may appear as a *status we do not have*, never as a claim about these rows."""
-    assert "measured` tier has **zero** targets" in text or "zero** targets today" in text
+    """Checked against the registry, not against prose: if a target ever becomes `measured`, the document's
+    "zero measured targets" line becomes false and this test says so."""
+    from paretoplanner.evidence import EvidenceStatus
+    from paretoplanner.targets import TARGETS
+
+    measured = [key for key, target in TARGETS.items() if target.status is EvidenceStatus.MEASURED]
+    if not measured:
+        assert "zero" in text.lower()
+    else:  # the document must then name them, or it is out of date
+        for key in measured:
+            assert key in text, f"{key} is measured but the review does not say so"
