@@ -4677,6 +4677,10 @@ edge = [
     { name = "litert-lm-api" },
     { name = "qai-hub" },
 ]
+ir-vendors = [
+    { name = "torch" },
+    { name = "triton", marker = "sys_platform == 'linux'" },
+]
 kernel-cuda = [
     { name = "einops" },
     { name = "flash-attn" },
@@ -4754,10 +4758,12 @@ requires-dist = [
     { name = "requests", marker = "extra == 'probe-cloud'", specifier = ">=2.32" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6,<1.0" },
     { name = "torch", marker = "extra == 'cpu-torch'", specifier = ">=2.6" },
+    { name = "torch", marker = "extra == 'ir-vendors'", specifier = ">=2.6" },
+    { name = "triton", marker = "sys_platform == 'linux' and extra == 'ir-vendors'", specifier = ">=3.0" },
     { name = "triton", marker = "extra == 'kernel-triton'", specifier = ">=3.9,<4" },
     { name = "wgpu", marker = "extra == 'probe-vulkan'", specifier = ">=0.15" },
 ]
-provides-extras = ["dev", "plot", "modal", "edge", "cpu-torch", "probe-nvidia", "probe-amd", "probe-intel", "probe-apple", "probe-vulkan", "probe-cloud", "kv-offload", "kernel-cuda", "kernel-cuda-fa4", "kernel-triton", "deploy", "qnn", "data"]
+provides-extras = ["dev", "plot", "modal", "edge", "cpu-torch", "probe-nvidia", "probe-amd", "probe-intel", "probe-apple", "probe-vulkan", "probe-cloud", "kv-offload", "kernel-cuda", "kernel-cuda-fa4", "kernel-triton", "deploy", "qnn", "data", "ir-vendors"]
 
 [[package]]
 name = "pathlib-abc"

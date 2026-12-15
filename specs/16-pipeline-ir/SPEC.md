@@ -43,6 +43,7 @@ Three symptoms:
 class PortKind(StrEnum):            # new: nothing in the repo names what crosses an edge
     BYTES = "bytes"; TENSOR = "tensor"; TOKEN_IDS = "token_ids"
     KV_CACHE = "kv_cache"; STRUCTURED = "structured"
+    ANY = "any"                     # declared wildcard: a multi-input stage (decode reads KV + tokens)
 
 class Arbitration(StrEnum):         # how federated members decide who serves a token / a request
     STATIC_SPLIT = "static_split"   # declared shares; latency = max(member), throughput summed
@@ -75,6 +76,14 @@ class PipelineStageIR(BaseModel):   # frozen
     federation: FederationSpec | None = None
 ```
 
+**Errors are a hierarchy, and it inherits the real vendor classes.** `pipeline/errors.py` defines
+`PipelineIRError` (carrying a named `reason`) with a family per failure kind — `TopologyError`,
+`PortContractError`, `ProvenanceError`, `FederationError`. `pipeline/vendor_errors.py` **imports the exception
+classes from torch, vLLM and Triton themselves** (never re-declaring their names) and `PipelineIRError` inherits
+the ones installed here, ordered so Python's C3 linearization accepts them. The classes are also used in the
+other direction: `classify(exc)` maps a real vendor failure to the pipeline reason it corresponds to, and
+`owner_of(reason)` says which spec handles it. See `DECISIONS.md` for the failure register.
+
 **The federation is the `infer` node.** It is not sugar for `prefill + decode`: it is *one* stage executed by
 several domains, and it carries the members, the arbitration policy and the aggregation. Two consequences, both
 deliberate:
@@ -100,22 +109,24 @@ whole federation unmeasured.
   `.infer(members=[...], arbitration=...)` adds the federation node; `.depends_on(id, [...])` overrides an edge for
   a branching DAG; `.build()` returns the topological tuple; `.to_workload_spec()` exports a `WorkloadSpec`.
 - Validation, each with a **named** reason: `duplicate_stage_id`, `dangling_edge` (naming both ids),
-  `cycle_detected` (printing `a -> b -> a`), `unlabelled_latency` (`expected_ms` with `provenance="unverified"`),
-  `federation_needs_members` (< 2), `federation_share_total` (static split not ≠ 100 ± 0.5),
-  `unknown_federation_target` (a `target_key` not in `TARGETS`).
+  `cycle_detected` (printing `a -> b -> a`), `port_kind_mismatch` (an edge whose payload the downstream stage
+  does not accept; `PortKind.ANY` on either end is the declared escape hatch), `unlabelled_latency`
+  (`expected_ms` with `provenance="unverified"`), `federation_needs_members` (< 2), `federation_share_total`
+  (static split not ≠ 100 ± 0.5), `unknown_federation_target` (a `target_key` not in `TARGETS`).
 
 ## 5. Acceptance gates
 
-All seven are pending: the contract exists before the implementation, so the ladder says `IN PROGRESS`.
+Eight gates. The contract precedes the implementation, so the ladder says `IN PROGRESS`.
 
 | Gate | Threshold | Status |
 |---|---|---|
 | **G-ir-model** | `PipelineStageIR` is frozen, `intent`/`bound`/`provenance` are the published enums, and a numeric `expected_ms` without a provenance raises `unlabelled_latency` rather than defaulting | ⛔ pending |
-| **G-ir-edges** | Duplicate id, dangling edge and cycle each raise with the offending names (`cycle_detected` prints the full path); a valid branching DAG compiles and returns a topological order where every `upstream_id` precedes its dependent | ⛔ pending |
+| **G-ir-edges** | Duplicate id, dangling edge and cycle each raise with the offending names (`cycle_detected` prints the full path); an edge whose payload the downstream does not accept raises `port_kind_mismatch`; a valid branching DAG returns a topological order where every `upstream_id` precedes its dependent | ⛔ pending |
 | **G-ir-roundtrip** | `model_dump_json()` → `model_validate_json()` yields an identical structure, including the federation, with no type loss (pinned as a golden digest) | ⛔ pending |
 | **G-ir-compile** | `compile_workload` on a shipped example produces the canonical chain with **every** `expected_ms is None` and `provenance="modelled"` — asserted, so nobody later "helpfully" fills in a number | ⛔ pending |
 | **G-ir-federation** | A federation with two members from different vendors resolves; `derived_ms` matches the named aggregation; the node's `provenance` equals `min_trust(*member_provenances)`; a static split whose shares do not sum to 100 raises `federation_share_total` | ⛔ pending |
 | **G-ir-dossier** | The dossier document carries `pipeline_ir` (nodes, edges, port kinds, provenance) plus a stage breakdown of host vs accelerator milliseconds; a dossier built from a defective IR refuses with the same named error | ⛔ pending |
+| **G-ir-vendor-errors** | `pipeline/vendor_errors.py` imports each vendor exception class from the package that defines it (no re-declared names); the dotted paths load in an environment where the package is installed; `PipelineIRError`'s bases are a C3-consistent linearization of the installed vendor classes; `classify()` maps a real vendor failure to a pipeline reason. Exercised on Linux by `tools/probe_ir_vendors_modal.py` (torch 2.10, vllm 0.19.1, triton 3.6 — 16/16 loaded) | ⛔ pending |
 | **G-ir-boundaries** | `pipeline/` contains no vendor branch (`check_no_vendor_branches.py` covers it) and no placement logic — `simulate/partition.py` is unchanged by this ticket | ⛔ pending |
 
 ## 6. Non-goals

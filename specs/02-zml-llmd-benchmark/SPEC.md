@@ -568,6 +568,7 @@ The dependency table above must therefore distinguish **implemented** from **unb
 | Layer | Library | Role | Wave |
 |---|---|---|---|
 | **L0** | **Triton** | kernels, CUDA+ROCm one source | now (Spec 01) |
+| **L0–L1** | **PyTorch** (`torch.fx`, `torch.export`, `torch._dynamo`, `torch._inductor`) | reference graph IR + the compiler/constraint taxonomy | now (Spec 16) |
 | **L0** | **ZML** (Zig/MLIR/OpenXLA/bazel) | AOT cross-ISA backend under test | **this spec** |
 | **L0** | Nsight Compute · `rocprof`/Omniperf · `zml-smi` · `bazel` profile | per-ISA profiling | Spec 01 / here |
 | **L1** | llm-compressor / GPTQ / AWQ | quantisation + calibration | Spec 06 |

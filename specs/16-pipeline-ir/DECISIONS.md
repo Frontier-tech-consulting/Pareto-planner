@@ -61,6 +61,56 @@ a measurement.
 **Alternatives rejected.** *Default to `0.0`* (a zero is indistinguishable from "free"). *Estimate from the
 roofline during compilation* (that is Spec 13's job, and it belongs to pricing, not topology).
 
+## 2026-12-09 — the vendor failure register: real classes imported, not names re-declared
+
+**Decision.** `pipeline/vendor_errors.py` imports the exception classes from torch, vLLM and Triton *from
+the packages that define them*. `PipelineIRError` inherits the ones installed in this environment;
+`classify(exc)` maps a real vendor failure to a pipeline reason; `owner_of(reason)` names the spec that
+handles it. Exercised on Linux (torch 2.10, vLLM 0.19.1, triton 3.6) by
+`tools/probe_ir_vendors_modal.py`: **16 of 16 dotted paths loaded**, every subclass check true.
+
+| Vendor failure | Real class | Topology? | Pipeline reason / owner |
+|---|---|---|---|
+| wrong payload type across an edge | vLLM `VLLMValidationError`; torch `UserError` | **yes** | `port_kind_mismatch` (Spec 16) |
+| shape/dim contract violated | torch `ConstraintViolationError`, `GuardOnDataDependentSymNode` | **yes** | `port_shape_constraint` (Spec 16) |
+| unsupported construct | torch `Unsupported`; triton `UnsupportedLanguageConstruct` | no — lowering | `unsupported_construct` (Spec 13) |
+| graph malformed / unlowerable | torch `LoweringException`, `CppCompileError`, `BackendCompilerFailed`; triton `CompilationError`, `PTXASError` | partly | `cycle_detected`/`dangling_edge` (topology); else lowering |
+| missing / unknown referent | vLLM `VLLMNotFoundError`, `LoRAAdapterNotFoundError` | no — serving | `not_found` (Spec 13) |
+| out of memory | torch `OutOfMemoryError`; triton `OutOfResources` | no — capacity | Spec 13 |
+| device down / backend unavailable | torch `DistBackendError` | no — placement | Spec 13 |
+| invalid request | vLLM `VLLMValidationError` | no — serving | Spec 13 |
+| timeout / retry, deployment, memory status, compute availability, **duplicate identity** | torch `DistBackendError`; Slurm `OutOfMemory`/`Resources`/`NodeDown`; vLLM `RetryableRequestError` (absent in 0.19.1) | duplicate identity is topology | Spec 14 (runtime); `duplicate_stage_id` (Spec 16) |
+
+**Why the bases are ordered, not listed.** The first attempt was `class PipelineIRError(ValueError,
+*all_vendor_classes)`. On Linux it raised `Cannot create a consistent method resolution order (MRO) for
+bases ValueError, …, VLLMValidationError` — because `VLLMValidationError` *is* a `ValueError`, so `ValueError`
+cannot precede it. `available_bases()` now linearizes most-derived-first and **verifies** the result by
+building a throwaway class, dropping vendor classes (never `ValueError`) until C3 accepts it. Gate
+`G-ir-vendor-errors` holds this.
+
+**Two findings the probe produced rather than assumed:** vLLM 0.19.1's `vllm.exceptions` exposes only three
+classes — the wider hierarchy (`VLLMError`, `QueueOverflowError`, `MaxQueuedTokensError`, `EngineDeadError`,
+`RetryableRequestError`) that vLLM's error RFC describes is absent, so the registry lists what exists; and
+triton's `PTXASError` lives in `triton.runtime.errors`, not `triton.compiler.errors`.
+
+**A third finding, from `uv lock`:** vLLM cannot be a project extra. It pins
+`flashinfer-python==0.5.2`, which conflicts with this project's own `kernel-cuda` extra
+(`flashinfer-python>=0.7`) and makes the whole lock unsatisfiable. vLLM's exception classes are therefore
+exercised in the Modal image, where nothing else needs flashinfer; `ir-vendors` carries torch and triton
+only.
+
+**The trade-off, stated.** Inheriting real vendor classes makes a topology error readable as a *vendor*
+error to any `except VLLMValidationError` upstream, and makes the base tuple depend on what is installed.
+The mitigation is the other direction — `classify()` — plus `G-ir-vendor-errors` asserting the base set
+against `vendor_errors.imported()`, never a hard-coded list.
+
+## 2026-12-09 — PyTorch is added to Spec 02 §6, where it was missing
+
+The reference graph IR and its compiler ecosystem were absent from the library table. Added at L0–L1:
+`torch.fx` / `torch.export` are the prior art for `PipelineStageIR` (nodes; edges as `args` references), and
+`torch._dynamo.exc` / `torch._inductor.exc` carry the most complete lowering/constraint taxonomy in the
+ecosystem. `UserError`'s `UserErrorType` enum is prior art for a named-reason vocabulary.
+
 ## Review register
 
 | # | Date | Reviewer | Scope | Findings | Disposition | Human sign-off |

@@ -115,6 +115,24 @@ data = [
     "db-dtypes>=1.4",
     "pyarrow>=14",
 ]
+# IR vendor exception classes (Spec 16 / ticket #7). `paretoplanner.pipeline.vendor_errors`
+# imports these packages' OWN exception classes rather than re-declaring their names:
+#   torch   — torch.fx / torch.export are the reference graph IR; torch._dynamo.exc,
+#             torch._inductor.exc and torch.fx.experimental.symbolic_shapes carry the
+#             lowering / graph-break / constraint taxonomy.
+#   triton  — triton.compiler.errors / triton.runtime.errors: the kernel-layer taxonomy.
+# Platform-gated: triton has no macOS wheels, so on Darwin only torch installs and the registry
+# reports triton as `unavailable` — a reported state, not a failure.
+#
+# vLLM is deliberately NOT listed here. It pins flashinfer-python==0.5.2, which conflicts with this
+# project's own kernel-cuda extra (flashinfer-python>=0.7) and makes the whole lock unsatisfiable.
+# vLLM's exception classes are therefore exercised in the Modal image instead, where nothing else
+# needs flashinfer:
+#   modal run tools/probe_ir_vendors_modal.py     # torch + vllm + triton, on Linux
+ir-vendors = [
+    "torch>=2.6",
+    "triton>=3.0; sys_platform == 'linux'",
+]
 
 [project.scripts]
 paretoplanner = "paretoplanner.planner.cli:main"
