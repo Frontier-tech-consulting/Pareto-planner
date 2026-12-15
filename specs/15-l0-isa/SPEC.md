@@ -1,10 +1,7 @@
 # Spec 15 — L0/ISA contract: the hardware and kernel vocabulary every other layer keys on
 
 **Layer:** L0 (vocabulary contract — distinct from 01's L0 *authoring*) · **Wave:** W1
-**Status:** IN PROGRESS — 11/11 gates green. The status stays `IN PROGRESS` on purpose: two scope questions
-(§6.3 whether `GPU_ADAPTERS` belongs here, §6.4 whether #16 splits) are genuinely unsettled, and `IMPLEMENTED`
-would claim they are closed. `tools/check_spec_index.py` permits `11/11` under `IN PROGRESS`; flipping to
-`IMPLEMENTED` additionally requires a per-row `Status` column.
+**Status:** IN PROGRESS · 11/11 gates green · two scope questions open (§6.3, §6.4)
 **Home:** `src/paretoplanner/targets/` (ISA, presets, backends, gpu_adapters, probes) ·
 `src/paretoplanner/standards/kernel_backends.py` (`StageIntent` itself is Spec 13's; consumed here) ·
 `docs/l0-isa-design-review.md` (the #16 artifact)
@@ -82,8 +79,8 @@ gate table: this spec's gates are all about vocabulary, provenance and totality 
 
 ## 4. Acceptance gates
 
-**Status is honest, not flattering.** All gates are green, and the review that produced this table is the reason they are listed rather than glossed: four of them
-were cited against tests that would have passed even if the property were violated.
+All gates are green. Four of them were, at first, cited against tests that would have passed even if the property
+were violated; the fixes are recorded in the decision log's review register.
 
 | Gate | Threshold | Status |
 |---|---|---|
@@ -99,10 +96,10 @@ were cited against tests that would have passed even if the property were violat
 | **G-isa-review-documented** | `docs/l0-isa-design-review.md` exists; every **repo** path it names resolves; every row's `Rejected because` is non-empty; rows that are seams say `seam only`; rows for things we do not build say `not built` | ✅ `tests/standards/test_l0_isa_review_doc.py` (paths resolve, every row states a disposition and a reason, zero targets are `measured`) |
 | **G-isa-quant-fail-closed** | An edge numerics declaration with no matching `QuantId` fails closed by name (`unmapped_edge_numerics`) and is reported as a skipped candidate — never mapped to a near neighbour | ✅ `tests/planner/test_hybrid_fleet_e2e.py::test_a_declaration_we_cannot_price_fails_closed_by_name` |
 
-**11 of 11 gates green.** Five were red when this spec was indexed; closing them produced two new checks
-(`tools/check_no_vendor_branches.py` and the review-document gate) and three tests that hold invariants the
-earlier tests only gestured at. One of them found a real defect: `flashinfer`, `triton` and `torch-sdpa`
-declared no distribution, so their identity fell back to the import name.
+Five gates were red when this spec was indexed. Closing them produced two checks
+(`tools/check_no_vendor_branches.py`, the review-document gate) and three tests that hold invariants the earlier
+tests only gestured at. One found a real defect: `flashinfer`, `triton` and `torch-sdpa` declared no distribution,
+so their identity fell back to the import name.
 
 ## 5. Non-goals
 
@@ -113,7 +110,7 @@ declared no distribution, so their identity fell back to the import name.
 - **No re-litigation of Spec 13 §8.** The lowering seam's *behaviour* (precedence, calibration) is Spec 13's;
   this spec owns only the **vocabulary** the seam is keyed on. §7 records that boundary explicitly.
 
-## 6. Decisions taken at indexing (2026-12-09)
+## 6. Scope decisions
 
 1. **Does L0/ISA deserve a spec at all?** — **Yes, decided.** Indexed as `IN PROGRESS 6/11`. The alternative
    (fold §2 into `00-core/SPEC.md`) was rejected because 00-core is cross-cutting and indexed `IMPLEMENTED`; a
@@ -143,7 +140,7 @@ declared no distribution, so their identity fell back to the import name.
 A change that edits both sides (e.g. adding a stage) must add a row here **and** amend Spec 13, with a
 `DECISIONS.md` entry in each.
 
-## 8. Cross-spec check (done 2026-12-09, before indexing)
+## 8. Cross-spec check
 
 Read against the four neighbour specs. Two findings changed *this* draft; one is a defect in a neighbour and is
 recorded here rather than fixed silently, because it is not this spec's file to edit.

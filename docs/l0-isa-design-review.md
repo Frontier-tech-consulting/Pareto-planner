@@ -1,11 +1,8 @@
 # L0/ISA design review — what we adopt from llama.cpp and ZML, and what we refuse
 
-Deliverable of ticket #16; the document gate (`G-isa-review-documented`) of
-[Spec 15](../specs/15-l0-isa/SPEC.md).
+Deliverable of ticket #16; the gate that keeps it honest is Spec 15's `G-isa-review-documented`.
 
-**Status:** delivered (#16, PR #51); the gates that keep it honest are Spec 15's `G-isa-review-documented`.
-
-**How to read this.** Every row is one mechanism from llama.cpp or ZML, our decision, the **file that implements it**, and the aspects we will be refusing. Three row kinds, marked explicitly so a reader knows what they are holding:
+**How to read this.** Every row is one mechanism from llama.cpp or ZML, our decision, the **file that implements it**, and — where we refused — why. Three row kinds, marked so a reader knows what they are holding:
    - **a path** — the mechanism is implemented at that file;
    - **`seam only`** — we define the interface and do not fill it; the row names what would;
    - **`not built`** — we deliberately do not implement it, and the reason says what would change our mind.
@@ -14,7 +11,7 @@ Every *path* is checked by a test (`G-isa-review-documented`), so a row cannot p
 
 Upstreams read for this review: `github.com/ggml-org/llama.cpp` (backend registry, GGUF, quantisation),the
 `zml/zml` README, <https://docs.zml.ai/learn/concepts>, <https://zml.ai/posts/zml-v2>, <https://zml.ai/posts/llmd>
-(cross-checked 2026-12-09). **Nothing here is adopted as one of our numbers**; where an upstream
+**Nothing here is adopted as one of our numbers**; where an upstream
 publishes a figure it is named as theirs, never folded into our model.
 
 ## 1. From llama.cpp (6 rows)
