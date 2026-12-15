@@ -204,16 +204,15 @@ VENDOR_EXCEPTIONS: tuple[VendorException, ...] = (
 
 
 def load(dotted: str) -> type[BaseException] | None:
-    """Import one class by dotted path, or return ``None`` if it is not importable.
-
-    A missing parent package, a missing attribute, or a module that raises on import all yield
-    ``None`` rather than propagating: the point is to *report* absence, not to fail because of it.
+    """Import an exception class by dotted path, returning ``None`` if unavailable.
 
     Args:
-        dotted: A fully-qualified class path, e.g. ``"triton.compiler.errors.CompilationError"``.
+        dotted (str): Fully-qualified class path (e.g.,
+            ``"triton.compiler.errors.CompilationError"``).
 
     Returns:
-        The class if it could be imported and is a ``BaseException`` subclass, else ``None``.
+        type[BaseException] | None: The imported :class:`BaseException` subclass, or ``None`` if
+        the package or symbol is not importable.
     """
     module_path, _, name = dotted.rpartition(".")
     try:
@@ -238,15 +237,20 @@ def _loaded_class(vendor: VendorException) -> type[BaseException] | None:
 
 
 def imported() -> tuple[VendorException, ...]:
-    """The vendor exceptions whose packages are installed in this environment."""
+    """Return all :class:`VendorException` entries whose packages are installed here.
+
+    Returns:
+        tuple[VendorException, ...]: Entries in :data:`VENDOR_EXCEPTIONS` that loaded cleanly.
+    """
     return tuple(v for v in VENDOR_EXCEPTIONS if _loaded_class(v) is not None)
 
 
 def unavailable() -> tuple[VendorException, ...]:
-    """The vendor exceptions whose packages are *not* installed here.
+    """Return all :class:`VendorException` entries whose packages are absent here.
 
-    Reported separately so "the vendor never raises this" is never confused with "we could not
-    look" — the distinction the honesty rule turns on.
+    Returns:
+        tuple[VendorException, ...]: Entries in :data:`VENDOR_EXCEPTIONS` that could not be
+        imported in the current environment.
     """
     return tuple(v for v in VENDOR_EXCEPTIONS if _loaded_class(v) is None)
 
@@ -292,16 +296,14 @@ def _linearize(classes: list[type[BaseException]]) -> list[type[BaseException]]:
 
 
 def available_bases() -> tuple[type[BaseException], ...]:
-    """The classes safe to splat into a class statement: ``ValueError`` plus the loaded vendors.
+    """Return a C3-consistent tuple of base classes: ``ValueError`` plus loaded vendors.
 
-    The tuple is **verified**, not merely computed. Ordering is necessary but not sufficient — two
-    unrelated vendor hierarchies can still have C3-incompatible linearizations — so this builds a
-    throwaway class to prove the tuple works, and on failure drops vendor classes (never
-    ``ValueError``) until it does.
+    Verifies the linearization by constructing a probe class, dropping conflicting vendor bases
+    (never ``ValueError``) if needed.
 
     Returns:
-        A tuple that ``class X(*available_bases())`` will accept, most-derived first. On a bare
-        install this is exactly ``(ValueError,)``.
+        tuple[type[BaseException], ...]: Base classes ordered most-derived first, safe to unpack
+        into ``class PipelineIRError(*available_bases())``.
     """
     ordered = _linearize(_candidates())
     while len(ordered) > 1:
@@ -319,17 +321,14 @@ def available_bases() -> tuple[type[BaseException], ...]:
 
 
 def classify(exc: BaseException) -> str | None:
-    """Map a real vendor exception to the pipeline reason it corresponds to.
-
-    This is the direction that works: a real failure arrives from a real package, and the pipeline
-    says which of its own reasons it is — or ``None`` when the failure is not one this pipeline
-    names. It never claims the vendor error *is* a pipeline error.
+    """Map a real vendor exception instance to the corresponding pipeline reason.
 
     Args:
-        exc: An exception raised by a vendor package.
+        exc (BaseException): Exception instance raised by an installed vendor package.
 
     Returns:
-        The pipeline reason string, or ``None`` if the exception is not a known vendor failure.
+        str | None: Pipeline reason string from :data:`VENDOR_EXCEPTIONS`, or ``None`` if
+        unrecognized.
     """
     loaded = [(v, _loaded_class(v)) for v in VENDOR_EXCEPTIONS]
     # Most-derived first, so a specific class wins over its own base.
@@ -341,7 +340,15 @@ def classify(exc: BaseException) -> str | None:
 
 
 def owner_of(reason: str) -> str | None:
-    """Which spec owns a reason, so a caller can route rather than swallow it."""
+    """Return the owning spec domain for a pipeline reason.
+
+    Args:
+        reason (str): Pipeline reason string (e.g., ``"out_of_memory"``).
+
+    Returns:
+        str | None: Owning layer/spec (e.g., ``"topology"``, ``"capacity"``, ``"lowering"``),
+        or ``None`` if ``reason`` is not in :data:`VENDOR_EXCEPTIONS`.
+    """
     for vendor in VENDOR_EXCEPTIONS:
         if vendor.reason == reason:
             return vendor.owner

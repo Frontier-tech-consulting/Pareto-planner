@@ -1,72 +1,55 @@
-"""Typed topology of an end-to-end inference pipeline (Spec 16, Ticket #7).
+"""The typed topology of an end-to-end inference pipeline — Spec 16 (ticket #7).
 
-Scope & Boundaries
-------------------
-This module defines the pipeline intermediate representation (IR) contract:
+The planner prices a *stage* and then a *node*, but it held no description of the pipeline those
+stages form. ``WorkloadSpec.stages`` is not that description: its ``kind`` is a **port** kind
+(``serving|runtime|kernel|cluster|edge``), so nothing records that tokenisation precedes prefill, or
+that a bottleneck upstream of the GPU is invisible in the dossier.
 
-* **In scope:** Node roles, edge payload types, dominant resource bottlenecks,
-  declared latencies with provenance, and federated execution of a single inference
-  stage across multiple execution domains.
-* **Out of scope:** Placement (Spec 13, ``simulate/partition.py``), roofline costing
-  (Spec 13), empirical measurement (Spec 14), and ETL execution (``dataplane/``).
+This module is the contract, and it is expressed as an **MLIR dialect** with **torch.export IR**
+alignment:
 
-Design Principles
------------------
-**1. Reuse Existing Vocabularies (Prevent Schema Drift)**
-    Per Spec 15, three of the four core axes reuse canonical definitions rather than
-    declaring duplicate enums:
+* ``PortKind`` is the dialect's **type** set; ``expected_ms``, ``provenance`` and ``arbitration`` are
+  **attributes**; a stage is an **operation** whose operands are its upstream results and whose single
+  result is its output port. See :class:`PipelineStageIR`.
+* ``PipelineStageIR`` mirrors torch.export's ``Node``: an op identity, typed operands and result, and
+  a :class:`PipelineNodeMeta` with a **guaranteed schema**. :class:`PipelineValueMeta` carries the
+  ``FakeTensor`` idea (``size``/``dtype``/``device``); :data:`SymInt` and :class:`RangeConstraint`
+  carry dynamic dimensions.
 
-    * **Node role** — :class:`paretoplanner.standards.StageIntent` v1
-      (``prefill``, ``decode``, ``preprocess``, ``postprocess``, ``etl``). Ingest maps
-      to ``etl``. Notably, ``infer`` is *not* a stage; it is represented as a
-      :class:`FederationSpec` attached to the stage being served.
-    * **Dominant bottleneck** — :class:`paretoplanner.standards.StageBound`
-      (``compute``, ``memory_bandwidth``, ``host_throughput``). Identifies the
-      efficiency dial a stage fills (fulfilling the ticket's ``ir_intent`` requirement).
-    * **Metric provenance** — :class:`paretoplanner.evidence.EvidenceStatus`
-      (``unverified``, ``arch_ready``, ``modelled``, ``vendor_claim``, ``measured``).
-      Uses the enum form rather than the ``Literal``-based
-      ``runtime.kv_cache.Provenance`` so :func:`paretoplanner.evidence.min_trust`
-      composes without type casts.
-    * **Edge payload** — :class:`PortKind` is the only newly introduced vocabulary,
-      naming what crosses edges between nodes.
+It says nothing about *placement* (Spec 13, ``simulate/partition.py``), *costing* (Spec 13 roofline),
+*measurement* (Spec 14), or *ETL execution* (``dataplane/``).
 
-**2. No Shared Pydantic Base Class**
-    Following Spec 02 §1.0 and existing repository conventions, models declare
-    ``model_config = ConfigDict(frozen=True)`` inline rather than inheriting from a
-    shared base class (deferred to a dedicated repository-wide refactor).
+Vocabulary is borrowed, never re-declared
+-----------------------------------------
+* **what a node is** — :class:`paretoplanner.standards.StageIntent` v1 (``prefill, decode,
+  preprocess, postprocess, etl``). So *ingest* is ``ETL``, and **``infer`` is not a stage**: it is a
+  :class:`FederationSpec` attached to the ``pipeline.infer`` operation.
+* **which limit dominates** — :class:`paretoplanner.standards.StageBound`.
+* **where a number came from** — :class:`paretoplanner.evidence.EvidenceStatus`.
 
-**3. Never Fabricate Latency**
-    ``expected_ms`` defaults to ``None`` when unrecorded, and any numeric value
-    requires provenance strictly stronger than ``unverified``. Because
-    ``WorkloadSpec`` carries no per-stage timing, ``compile_workload`` emits ``None``
-    throughout—preventing synthetic estimates from being mistaken for measurements
-    during dossier review.
+Only :class:`PortKind` is new, because nothing in the repository names what crosses an edge.
 
-See Also
---------
-* ``specs/16-pipeline-ir/SPEC.md`` — Full contract specification, seven validation
-  gates, and system boundaries.
-* ``specs/16-pipeline-ir/DECISIONS.md`` — Rationale for replacing the ticket's three
-  proposed enums and modeling ``infer`` via federation rather than ``prefill + decode``
-  shorthand.
+The IR never invents a latency
+------------------------------
+``expected_ms`` is ``None`` when nothing recorded it, and a numeric value requires a provenance
+stronger than ``unverified``. A fabricated millisecond in a dossier is indistinguishable from a
+measurement to the reviewer reading it. (``compile_workload``, which will synthesise a chain with
+``expected_ms=None`` throughout, is a later subtask and is not part of this module yet.)
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from enum import StrEnum
+from types import MappingProxyType
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
 from paretoplanner.evidence import EvidenceStatus, min_trust
 from paretoplanner.pipeline.errors import (
-    FederationError,
-    PipelineIRError,
     PortContractError,
-    ProvenanceError,
     TopologyError,
     reason_of,
 )
@@ -76,51 +59,38 @@ from paretoplanner.targets import TARGETS
 __all__ = [
     "Aggregation",
     "Arbitration",
-    "FederationError",
+    "ConversionTarget",
     "FederationMember",
     "FederationSpec",
-    "PipelineIRError",
+    "PipelineNodeMeta",
+    "PipelineOperand",
     "PipelineStageIR",
-    "PortContractError",
+    "PipelineValueMeta",
     "PortKind",
-    "ProvenanceError",
-    "TopologyError",
+    "RangeConstraint",
+    "SymInt",
     "reason_of",
     "topological_order",
 ]
 
 
 class PortKind(StrEnum):
-    """What crosses an edge between two stages.
+    """What crosses an edge between two stages — the dialect's type set.
 
-    This is the one genuinely new vocabulary of Spec 16: an edge is only meaningful if both ends
-    agree on the payload, and nothing in the repository named those payloads. The members are
-    deliberately coarse — enough to catch a *contract* mismatch (a stage that expects token ids
-    being handed raw bytes), not a dtype-and-shape description, which belongs to the kernel layer
-    (Spec 01) and would be stale the moment a backend changed layout.
+    Deliberately coarse: enough to catch a *contract* mismatch (a stage that expects token ids being
+    handed raw bytes), not a dtype-and-shape description, which belongs to :class:`PipelineValueMeta`
+    and the kernel layer (Spec 01).
 
-    Attributes
-    ----------
-    BYTES
-        Raw bytes with no structure understood by the reader — an upload, a parquet row group, an
-        object-storage read. The ETL side of the pipeline speaks this.
-    TENSOR
-        A dense numeric array, layout owned by whatever produced it (images, audio frames, log-mel
-        features). Device residency is *not* implied: a tensor may be on the host.
-    TOKEN_IDS
-        Integer token indices in a vocabulary. Prefill and decode both consume and emit these.
-    KV_CACHE
-        Key/value blocks for attention. Named separately from :attr:`TENSOR` because it is the one
-        payload whose *movement* is a first-class cost (Spec 13's hand-off arithmetic), not just a
-        shape.
-    STRUCTURED
-        A decoded, schema-carrying result — JSON, tool-call arguments, a grammar-constrained object.
-        Host post-processing consumes it.
-    ANY
-        The stage accepts whatever arrives. Declared explicitly rather than left implicit, because a
-        stage that genuinely takes several kinds at once (decode reads the KV cache *and* the new
-        token ids) cannot name a single one without mis-stating the others. A wildcard is a
-        statement; a missing check is not.
+    Attributes:
+        BYTES: Raw bytes with no structure understood by the reader — an upload, a parquet row group.
+        TENSOR: A dense numeric array. Device residency is *not* implied.
+        TOKEN_IDS: Integer token indices in a vocabulary.
+        KV_CACHE: Key/value blocks for attention. Named separately because its *movement* is a
+            first-class cost (Spec 13's hand-off arithmetic).
+        STRUCTURED: A decoded, schema-carrying result — JSON, tool-call arguments.
+        ANY: The stage accepts whatever arrives. Declared explicitly rather than left implicit,
+            because a stage that genuinely takes several kinds at once (decode reads the KV cache
+            *and* the new token ids) cannot name a single one without mis-stating the others.
     """
 
     BYTES = "bytes"
@@ -131,40 +101,27 @@ class PortKind(StrEnum):
     ANY = "any"
 
 
-#: How a federation's per-member latencies become the node's latency. Named, not implied, so a
+#: How a federation's per-member latencies become the operation's latency. Named, not implied, so a
 #: reader can reproduce ``derived_ms`` and a gate can assert the rule that was applied.
-#:
-#: * ``max`` — a static split: requests are forwarded in parallel, so the slowest member sets the
-#:   latency (throughput is the sum, latency is the maximum).
-#: * ``min`` — latency arbitration: the fastest able member serves, so the minimum is the latency.
-#: * ``primary`` — failover: the primary serves; the peer contributes no latency while healthy.
-#: * ``sum`` — collaboration: one request's work is divided, so the halves add.
 Aggregation = Literal["max", "min", "primary", "sum"]
 
 
 class Arbitration(StrEnum):
-    """How federated members decide who serves a token or a request.
+    """How federated members decide who serves a token or a request — an attribute of
+    ``pipeline.infer``.
 
     The motivating case is an edge datacentre where one inference stage is served by an AMD domain
     *and* an NVIDIA domain at once. The policy is what makes that a decision rather than a topology
-    drawing, so it is recorded per federation and each member's :attr:`FederationMember.share_pct`
-    is read in the light of it.
+    drawing.
 
-    Attributes
-    ----------
-    STATIC_SPLIT
-        A declared share of traffic goes to each member (``share_pct`` must total 100). Latency is
-        ``max`` over members, throughput is the sum: the members run concurrently.
-    LATENCY
-        The fastest member that can serve this request takes it, and the others are hot standbys.
-        Latency is ``min``; ``share_pct`` describes observed routing, not a quota.
-    FAILOVER
-        The primary member serves; a peer takes over only on failure. Latency is the primary's
-        (``primary``), and a failover federation's ``derived_ms`` is *not* a blend of the two.
-    COLLABORATE
-        Members divide one request's work — e.g. prefill on the compute-rich domain, decode on the
-        bandwidth-rich one. Latency is ``sum``. Whether such a split is *feasible* (KV hand-off,
-        transport) is Spec 13's arithmetic, not this module's claim.
+    Attributes:
+        STATIC_SPLIT: A declared share of traffic goes to each member (``share_pct`` totals 100).
+            Latency is ``max``; the members run concurrently.
+        LATENCY: The fastest able member serves; latency is ``min``.
+        FAILOVER: The primary member serves; a peer takes over only on failure. Latency is
+            ``primary``.
+        COLLABORATE: Members divide one request's work; latency is ``sum``. Whether such a split is
+            *feasible* (KV hand-off, transport) is Spec 13's arithmetic, not this module's claim.
     """
 
     STATIC_SPLIT = "static_split"
@@ -174,11 +131,11 @@ class Arbitration(StrEnum):
 
     @property
     def expected_aggregation(self) -> Aggregation:
-        """The aggregation this policy implies — the only one that yields a real latency.
+        """Return the latency aggregation implied by this arbitration policy.
 
-        A mean of ``max``-bound members is not a latency any request experiences; recording the
-        policy and a mismatched aggregation is how a dossier ends up reporting a number nobody can
-        derive. :class:`FederationSpec` refuses that combination.
+        Returns:
+            Aggregation: One of ``"max"``, ``"min"``, ``"primary"``, or ``"sum"``, matching
+            :data:`_AGGREGATION_FOR_ARBITRATION`.
         """
         return _AGGREGATION_FOR_ARBITRATION[self]
 
@@ -190,69 +147,176 @@ _AGGREGATION_FOR_ARBITRATION: Mapping[Arbitration, Aggregation] = {
     Arbitration.COLLABORATE: "sum",
 }
 
+#: A dimension that is either a literal integer or a symbolic name (a ``str``). A symbol must appear
+#: in the operation's :attr:`PipelineStageIR.range_constraints`, so an unbounded dynamic dimension
+#: cannot enter a plan unnoticed. This is torch.export's ``SymInt``.
+SymInt = int | str
+
+
+class RangeConstraint(BaseModel):
+    """The declared bounds of one symbolic dimension.
+
+    Mirrors torch.export's ``range_constraints``: a symbol such as ``"s0"`` is meaningless without the
+    interval it ranges over, and a bound with no provenance is a guess.
+
+    Attributes:
+        lower: Inclusive lower bound.
+        upper: Inclusive upper bound, or ``None`` for unbounded above.
+        provenance: Where the bound came from. Mandatory — an unlabelled bound is refused.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    lower: int
+    upper: int | None = None
+    provenance: EvidenceStatus
+
+    @model_validator(mode="after")
+    def _bounds_must_be_ordered_and_labelled(self) -> RangeConstraint:
+        """``lower <= upper`` when bounded, and the bound must not be ``unverified``."""
+        if self.upper is not None and self.upper < self.lower:
+            raise PydanticCustomError(
+                "invalid_range_constraint",
+                "upper {upper} is below lower {lower}",
+                {"upper": self.upper, "lower": self.lower},
+            )
+        if self.provenance is EvidenceStatus.UNVERIFIED:
+            raise PydanticCustomError(
+                "unverified_range_constraint",
+                "range [{lower}, {upper}] carries provenance 'unverified'; label it",
+                {"lower": self.lower, "upper": self.upper},
+            )
+        return self
+
+
+class PipelineValueMeta(BaseModel):
+    """A value's metadata — the ``FakeTensor`` idea.
+
+    torch.export describes a tensor's compile-time metadata as ``size: List[SymInt]``, ``dtype``,
+    ``device``. The pipeline needs the same for a port, without a tensor library: ``size`` may hold
+    :data:`SymInt` symbols, ``dtype`` and ``device`` are declared strings, and ``port_kind`` is the
+    dialect type.
+
+    Attributes:
+        size: Shape, with symbolic entries for dynamic dimensions; ``None`` when not recorded.
+        dtype: Declared element type (``"fp16"``, ``"int8"``); ``None`` when not recorded.
+        device: Declared residency (``"metal"``, ``"sm8750"``); ``None`` when not recorded. Note this
+            is *declared*, not resolved — placement is Spec 13's.
+        port_kind: The dialect type this value carries.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    size: tuple[SymInt, ...] | None = None
+    dtype: str | None = None
+    device: str | None = None
+    port_kind: PortKind
+
+    def symbols(self) -> frozenset[str]:
+        """Return all symbolic (``str``) dimension names in :attr:`size`.
+
+        Returns:
+            frozenset[str]: Symbolic dimension names (empty if :attr:`size` is ``None`` or static).
+        """
+        if self.size is None:
+            return frozenset()
+        return frozenset(entry for entry in self.size if isinstance(entry, str))
+
+
+class PipelineOperand(BaseModel):
+    """One typed upstream result consumed by an operation.
+
+    An operand is an edge: it names the producing operation and carries the value's metadata. Making
+    the edge explicit (rather than a bare id) is what lets a consumer check the payload contract
+    without re-reading the producer.
+
+    Attributes:
+        producer_id: The ``id`` of the operation whose result this is.
+        kind: The payload kind crossing the edge.
+        val: The value's metadata, when known.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    producer_id: str = Field(min_length=1)
+    kind: PortKind
+    val: PipelineValueMeta | None = None
+
+
+class PipelineNodeMeta(BaseModel):
+    """The guaranteed metadata schema on every operation — torch.export's ``Node.meta`` contract.
+
+    torch.export guarantees that ``call_function`` nodes have and *only* have a fixed set of meta
+    keys. The pipeline makes the same promise, so a consumer can rely on the schema rather than
+    probing for keys.
+
+    ``provenance`` and ``expected_ms`` **mirror** the operation's attributes rather than being a
+    second source of truth; divergence raises ``meta_attribute_mismatch``.
+
+    Attributes:
+        stack_trace: Where the operation was declared — the builder call or the synthesis site. The
+            analogue of torch.export's ``stack_trace``.
+        val: The result value's metadata, or a pytree of metadata/symbols.
+        nn_module_stack: The source module stack when a peer graph adapter supplied one; ``None``
+            otherwise. Mirrors torch.export's ``nn_module_stack``.
+        provenance: Mirrors the operation's ``provenance`` attribute.
+        expected_ms: Mirrors the operation's ``expected_ms`` attribute; ``None`` means not recorded.
+        source_ref: A reference to a peer ``ExportedProgram``, when the operation came from one.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    stack_trace: str = Field(min_length=1)
+    val: PipelineValueMeta | tuple[PipelineValueMeta | SymInt, ...] | None = None
+    nn_module_stack: tuple[str, ...] | None = None
+    provenance: EvidenceStatus
+    expected_ms: float | None = None
+    source_ref: str | None = None
+
 
 class FederationMember(BaseModel):
     """One execution domain participating in a federated stage.
 
     A member is a *domain*, not a device: an edge AMD node and a cloud NVIDIA pool are each one
-    member, however many accelerators they contain — the per-device question is placement (Spec 13)
-    and would duplicate the target registry if answered here.
+    member, however many accelerators they contain — the per-device question is placement (Spec 13).
 
-    Frozen: a compiled pipeline is a fact about a configuration, and mutating a member after the
-    fact would silently invalidate any ``derived_ms`` computed from it.
-
-    Attributes
-    ----------
-    domain_id
-        Stable name for the domain, unique within its federation (``"edge-amd"``,
-        ``"cloud-nvidia"``). Used in error messages and in the dossier breakdown, so it names a
-        location a human recognises.
-    target_key
-        A key of :data:`paretoplanner.targets.TARGETS` — validated, never invented. A typo here
-        would otherwise price a domain that does not exist.
-    share_pct
-        Percentage of the stage's work this member takes, in ``(0, 100]``. Read in the light of the
-        federation's :class:`Arbitration`: a quota for ``static_split``, an observed routing share
-        for ``latency``, and informational for ``failover``/``collaborate``.
-    expected_ms
-        Declared per-token (or per-stage) latency for this member in milliseconds. ``None`` means
-        *not recorded* — never ``0.0``, which would be indistinguishable from free.
-    provenance
-        Where :attr:`expected_ms` came from. Required: a member with no latency still has to say
-        whether its numbers were modelled or measured, because the federation's provenance is the
-        weakest member's.
-
-    Examples
-    --------
-    >>> FederationMember(
-    ...     domain_id="edge-amd",
-    ...     target_key="amd/cdna4-mi355x",
-    ...     share_pct=60.0,
-    ...     expected_ms=4.2,
-    ...     provenance=EvidenceStatus.VENDOR_CLAIM,
-    ... )  # doctest: +SKIP
+    Attributes:
+        domain_id: Stable name for the domain, unique within its federation.
+        target_key: A key of :data:`paretoplanner.targets.TARGETS` — validated, never invented.
+        share_pct: Percentage of the stage's work, in ``(0, 100]``. Read in the light of the
+            operation's :class:`Arbitration`.
+        expected_ms: Declared latency in milliseconds; ``None`` means *not recorded*.
+        provenance: Where ``expected_ms`` (and ``share_pct``) came from. Required.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    domain_id: str = Field(min_length=1, description="Domain name, unique within its federation.")
+    domain_id: str = Field(min_length=1)
     target_key: str = Field(description="A key of targets.TARGETS; validated on construction.")
-    share_pct: float = Field(gt=0.0, le=100.0, description="Share of the stage's work, percent.")
-    expected_ms: float | None = Field(
+    share_pct: float = Field(gt=0.0, le=100.0)
+    expected_ms: float | None = Field(default=None, gt=0.0)
+    provenance: EvidenceStatus
+    model: str | None = Field(
         default=None,
-        gt=0.0,
-        description="Declared latency in milliseconds; None means not recorded.",
+        description=(
+            "The model whose latency this is, when it differs from its peers. A federation "
+            "aggregates comparable numbers; a member on a different model must declare it so a "
+            "reader can see that the aggregate mixes workloads."
+        ),
     )
-    provenance: EvidenceStatus = Field(description="Where expected_ms came from.")
+    notes: str | None = Field(
+        default=None,
+        description=(
+            "Evidence summary for this domain, in one line a reviewer can check against the job log "
+            "— e.g. 'HTP 2081/2081 ops, int32 IO, 326.6 MB DLC, graph_exec 4.612 ms (job j5qj2nw4g)'. "
+            "Free text, but it must name something re-derivable; a note that cannot be checked is "
+            "worse than no note."
+        ),
+    )
 
     @model_validator(mode="after")
     def _target_must_exist(self) -> FederationMember:
-        """Reject a ``target_key`` that :data:`TARGETS` does not define.
-
-        A federation pointing at a domain the registry never heard of would price a machine that
-        does not exist, and the failure would surface far from its cause (as a weird number in a
-        dossier). Failing here names the key and the registry it was looked up in.
-        """
+        """Reject a ``target_key`` that :data:`TARGETS` does not define."""
         if self.target_key not in TARGETS:
             raise PydanticCustomError(
                 "unknown_federation_target",
@@ -264,77 +328,46 @@ class FederationMember(BaseModel):
 
     @model_validator(mode="after")
     def _no_unlabelled_latency(self) -> FederationMember:
-        """A numeric latency must be labelled stronger than ``unverified``.
-
-        ``unverified`` is the status of a claim with no basis at all; attaching it to a number and
-        letting the number into a federation is how a guess becomes a headline. ``None`` is always
-        allowed — that is the honest encoding of "not recorded".
-        """
+        """A numeric latency must be labelled stronger than ``unverified``."""
         if self.expected_ms is not None and self.provenance is EvidenceStatus.UNVERIFIED:
             raise PydanticCustomError(
                 "unlabelled_latency",
-                "member {domain_id!r} declares expected_ms={ms} with provenance 'unverified'; "
-                "drop the number or label it (modelled/vendor_claim/measured)",
+                "member {domain_id!r} declares expected_ms={ms} with provenance 'unverified'",
                 {"domain_id": self.domain_id, "ms": self.expected_ms},
             )
         return self
 
 
 class FederationSpec(BaseModel):
-    """Several execution domains serving **one** stage, and the arbitration between them.
+    """Several execution domains serving **one** operation, and the arbitration between them.
 
-    This is the ``infer`` node. It is deliberately **not** sugar for ``prefill + decode``, and the
-    distinction is the one thing to keep straight when reading a pipeline:
+    This is the ``pipeline.infer`` operation's member data. It is deliberately **not** sugar for
+    ``prefill + decode``:
 
-    * *"prefill on AMD, decode on NVIDIA"* is **two ordinary nodes with an edge**. Those halves are
-      bound by different physics (compute vs bandwidth) and by a KV hand-off that Spec 13 prices;
-      folding them into one node would hide both. The IR expresses it with ``upstream_ids``.
-    * *"one stage served by AMD and NVIDIA together"* is **this**, and it is the only shape a
-      federation represents.
+    * *"prefill on AMD, decode on NVIDIA"* is **two ordinary operations with an edge**. Those halves
+      are bound by different physics and by a KV hand-off Spec 13 prices.
+    * *"one stage served by AMD and NVIDIA together"* is **this**.
 
-    A federation is also **not a second graph**: members live inside the node, so cycle detection
-    and topological order stay properties of nodes only — a member cannot appear to depend on the
-    stage that contains it.
+    A federation is also **not a second graph**: members live inside the operation as attribute data,
+    so cycle detection and topological order stay properties of operations only. The arbitration
+    policy lives on the operation (:attr:`PipelineStageIR.arbitration`), not here — an operation has
+    one policy.
 
-    Frozen, because :attr:`derived_ms` is a function of the members: allowing mutation would let the
-    derived number and its inputs disagree.
-
-    Attributes
-    ----------
-    arbitration
-        The policy that decides who serves (see :class:`Arbitration`).
-    members
-        At least two domains. One member is not a federation — it is just a stage, and wrapping it
-        would add a layer that changes no number.
-    aggregation
-        How the members' latencies became :attr:`derived_ms`. Must be the aggregation the
-        arbitration implies (:attr:`Arbitration.expected_aggregation`).
-    derived_ms
-        The node's latency in milliseconds, or ``None`` when a member's latency is unrecorded (an
-        aggregation over a hole is not a number). When every member is recorded it must equal
-        :meth:`derived_ms_from_members`.
+    Attributes:
+        members: At least two domains. One member is not a federation.
+        aggregation: How the members' latencies became :attr:`derived_ms`.
+        derived_ms: The operation's latency, or ``None`` when a member's latency is unrecorded.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    arbitration: Arbitration
-    members: tuple[FederationMember, ...] = Field(
-        min_length=1, description="Execution domains; at least two for a federation."
-    )
+    members: tuple[FederationMember, ...] = Field(min_length=1)
     aggregation: Aggregation
-    derived_ms: float | None = Field(
-        default=None, ge=0.0, description="Node latency after aggregation; None if unrecorded."
-    )
+    derived_ms: float | None = Field(default=None, gt=0.0)
 
     @model_validator(mode="after")
     def _needs_at_least_two_members(self) -> FederationSpec:
-        """One member is a stage, not a federation.
-
-        Wrapping a single domain would add a layer that changes no number, and it would let a
-        caller believe arbitration happened when nothing was arbitrated. The check is explicit
-        rather than ``Field(min_length=2)`` so the failure carries the named reason the spec
-        promises instead of pydantic's generic ``too_short``.
-        """
+        """One member is a stage, not a federation."""
         if len(self.members) < 2:
             raise PydanticCustomError(
                 "federation_needs_members",
@@ -342,49 +375,6 @@ class FederationSpec(BaseModel):
                 {
                     "count": len(self.members),
                     "domains": ", ".join(m.domain_id for m in self.members) or "none",
-                },
-            )
-        return self
-
-    @model_validator(mode="after")
-    def _aggregation_must_follow_arbitration(self) -> FederationSpec:
-        """Refuse an aggregation the policy does not imply.
-
-        ``static_split`` with ``min`` would report the fastest member's latency for a request that
-        waits on the slowest — reproducible-looking, and wrong. Naming the rule and checking it
-        against the policy is what makes ``derived_ms`` auditable.
-        """
-        expected = self.arbitration.expected_aggregation
-        if self.aggregation != expected:
-            raise PydanticCustomError(
-                "aggregation_mismatch",
-                "arbitration {arbitration!r} implies aggregation {expected!r}, got {actual!r}",
-                {
-                    "arbitration": self.arbitration.value,
-                    "expected": expected,
-                    "actual": self.aggregation,
-                },
-            )
-        return self
-
-    @model_validator(mode="after")
-    def _static_split_must_account_for_all_traffic(self) -> FederationSpec:
-        """For ``static_split``, shares must total 100 % (±0.5 for float representation).
-
-        A split that accounts for 70 % of traffic is not a split — it is an unstated 30 % policy, and
-        the missing traffic would silently vanish from every derived throughput. ``latency``
-        federations are exempt: there, ``share_pct`` records observed routing, not a quota.
-        """
-        if self.arbitration is not Arbitration.STATIC_SPLIT:
-            return self
-        total = sum(member.share_pct for member in self.members)
-        if abs(total - 100.0) > 0.5:
-            raise PydanticCustomError(
-                "federation_share_total",
-                "static_split shares total {total} %, expected 100 +/- 0.5 (members: {members})",
-                {
-                    "total": round(total, 3),
-                    "members": ", ".join(f"{m.domain_id}={m.share_pct}" for m in self.members),
                 },
             )
         return self
@@ -405,20 +395,24 @@ class FederationSpec(BaseModel):
 
     @model_validator(mode="after")
     def _derived_ms_must_match_members(self) -> FederationSpec:
-        """If a latency was declared, it must equal the aggregate of the members' latencies.
-
-        Checked only when it *can* be: with any member unrecorded there is no aggregate to compare
-        against, and :attr:`derived_ms` should be ``None``. A mismatch means the caller computed the
-        number from something other than the members in front of us.
-        """
+        """A declared latency must equal the aggregate of the members' latencies."""
         if self.derived_ms is None:
             return self
         computed = self.derived_ms_from_members()
         if computed is None:
-            return self
+            # A member's latency is unrecorded, so no aggregate exists. Accepting a numeric
+            # derived_ms here would let a fabricated latency into the operation, because
+            # `_federation_rules` only compares expected_ms to derived_ms — both could be fabricated.
+            # Spec §3.5: "if any required member latency is None, derived_ms is None".
+            raise PydanticCustomError(
+                "federation_derived_mismatch",
+                "derived_ms={declared} is declared but a member's expected_ms is unrecorded, so no "
+                "aggregate exists; set derived_ms=None",
+                {"declared": self.derived_ms},
+            )
         if abs(computed - self.derived_ms) > 1e-9:
             raise PydanticCustomError(
-                "aggregation_mismatch",
+                "federation_derived_mismatch",
                 "derived_ms={declared} does not match {aggregation} over members ({computed})",
                 {
                     "declared": self.derived_ms,
@@ -429,28 +423,13 @@ class FederationSpec(BaseModel):
         return self
 
     def derived_ms_from_members(self) -> float | None:
-        """Aggregate the members' latencies by :attr:`aggregation`.
+        """Compute the operation latency in milliseconds from :attr:`members`.
 
-        Returns ``None`` when any member's latency is unrecorded: an aggregation over a hole is not
-        a number, and inventing one (0.0, or dropping that member) would understate the stage.
+        Applies :attr:`aggregation` (``"max"``, ``"min"``, ``"sum"``, or ``"primary"`` using
+        ``members[0]``). Returns ``None`` if any member has ``expected_ms is None``.
 
-        ``primary`` reads the member declared first — the federation is ordered, so "first" is a
-        property of the declaration rather than of dict iteration.
-
-        Returns
-        -------
-        float | None
-            The node's latency in milliseconds, or ``None`` if it cannot be derived.
-
-        Examples
-        --------
-        >>> spec = FederationSpec(
-        ...     arbitration=Arbitration.STATIC_SPLIT,
-        ...     members=(m60, m40),
-        ...     aggregation="max",
-        ... )  # doctest: +SKIP
-        >>> spec.derived_ms_from_members() == max(m60.expected_ms, m40.expected_ms)  # doctest: +SKIP
-        True
+        Returns:
+            float | None: Aggregated latency in milliseconds, or ``None`` if incomplete.
         """
         values = [member.expected_ms for member in self.members]
         if any(value is None for value in values):
@@ -465,111 +444,318 @@ class FederationSpec(BaseModel):
         return recorded[0]
 
     def trust(self) -> EvidenceStatus:
-        """The federation's provenance: the **weakest** member's.
+        """Return the weakest provenance across all federation members.
 
-        One unmeasured member makes the whole federation unmeasured, because the node's latency is
-        only as trustworthy as the worst input that produced it. Averaging statuses — or taking the
-        strongest — would let a single measured member launder the rest.
+        Uses :func:`paretoplanner.evidence.min_trust` so one unmeasured member cannot be masked
+        by measured peers.
 
-        Returns
-        -------
-        EvidenceStatus
-            ``min_trust`` over the members' provenances.
+        Returns:
+            EvidenceStatus: Weakest :class:`paretoplanner.evidence.EvidenceStatus` among
+            :attr:`members`.
         """
         return min_trust(*(member.provenance for member in self.members))
 
 
-class PipelineStageIR(BaseModel):
-    """One node in an inference pipeline's DAG.
+class ConversionTarget(BaseModel):
+    """What a per-target dialect considers legal — MLIR's conversion target.
 
-    Frozen and typed so that a compiled pipeline can be serialised, digested and compared without
-    anyone being able to mutate it into disagreement with the numbers derived from it.
+    Injected by a target adapter at the adapter boundary (never constructed inside ``pipeline/``),
+    so progressive lowering can be checked without the core knowing any vendor. An operation that
+    cannot be legalized must fail with a named reason, never be silently dropped.
 
-    Attributes
-    ----------
-    id
-        Unique stage identifier within the pipeline (``"ingest"``, ``"prefill"``, ``"postprocess"``).
-        Names the stage in every error and in the dossier, so it should read like the thing it is.
-    intent
-        The published stage vocabulary (:class:`StageIntent` v1). Note ``ETL`` covers *ingest*: the
-        ticket's ``ingest`` and this ``etl`` are the same stage, and one vocabulary is used.
-    bound
-        The limit the stage is up against (:class:`StageBound`) — this is what separates
-        GPU-optimisable stages from host overhead, and it names the efficiency dial a stage fills.
-    input_kind / output_kind
-        The payload contract on each side (:class:`PortKind`). Declared per node rather than per
-        edge, so a node's contract is inspectable without traversing the graph.
-    expected_ms
-        Declared latency in milliseconds, or ``None`` when not recorded. Never ``0.0`` — a zero is
-        indistinguishable from "free" to the reader of a dossier.
-    provenance
-        Where :attr:`expected_ms` came from. Required, and a numeric latency with ``unverified`` is
-        refused: that is a guess dressed as a fact.
-    upstream_ids
-        Parent stage ids, in declaration order. Empty for a source node. Every id must exist in the
-        pipeline — :func:`topological_order` refuses a dangling one rather than silently treating
-        the stage as a root, which would change the graph without changing the file.
-    federation
-        Set when this stage is served by several domains at once (:class:`FederationSpec`). ``None``
-        for an ordinary stage. This is the ``infer`` node — see the class docstring for why it is not
-        prefill+decode sugar.
-
-    Examples
-    --------
-    >>> PipelineStageIR(
-    ...     id="prefill",
-    ...     intent=StageIntent.PREFILL,
-    ...     bound=StageBound.COMPUTE,
-    ...     input_kind=PortKind.TOKEN_IDS,
-    ...     output_kind=PortKind.KV_CACHE,
-    ...     upstream_ids=("preprocess",),
-    ...     provenance=EvidenceStatus.MODELLED,
-    ... )  # doctest: +SKIP
+    Attributes:
+        dialect: The target dialect's name, e.g. ``"qnn"``, ``"metal"``, ``"cuda"``.
+        legal_ops: Operation names the target accepts.
+        legal_types: :class:`PortKind` values the target accepts.
+        required_attrs: Attribute names an operation must carry to be legal.
+        provenance: Where the target description came from. Mandatory.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    id: str = Field(min_length=1, description="Unique stage id within the pipeline.")
-    intent: StageIntent = Field(description="Published stage vocabulary (Spec 15 / Spec 13).")
-    bound: StageBound = Field(description="The limit this stage is up against.")
-    input_kind: PortKind = Field(description="Payload contract on the input side.")
-    output_kind: PortKind = Field(description="Payload contract on the output side.")
-    expected_ms: float | None = Field(
-        default=None,
-        ge=0.0,
-        description="Declared latency in milliseconds; None means not recorded.",
-    )
-    provenance: EvidenceStatus = Field(description="Where expected_ms came from.")
-    upstream_ids: tuple[str, ...] = Field(
-        default=(), description="Parent stage ids; each must exist in the pipeline."
-    )
-    federation: FederationSpec | None = Field(
-        default=None, description="Set when several domains serve this one stage."
-    )
+    dialect: str = Field(min_length=1)
+    legal_ops: frozenset[str]
+    legal_types: frozenset[PortKind]
+    required_attrs: frozenset[str]
+    provenance: EvidenceStatus
+
+    @model_validator(mode="after")
+    def _must_be_labelled(self) -> ConversionTarget:
+        """A conversion target with no basis is a guess about what a vendor accepts."""
+        if self.provenance is EvidenceStatus.UNVERIFIED:
+            raise PydanticCustomError(
+                "unlabelled_target",
+                "conversion target {dialect!r} carries provenance 'unverified'; label it",
+                {"dialect": self.dialect},
+            )
+        return self
+
+
+class PipelineStageIR(BaseModel):
+    """One MLIR operation in an inference pipeline's DAG — the analogue of torch.export's ``Node``.
+
+    Frozen and typed so a compiled pipeline can be serialised, digested and compared without anyone
+    being able to mutate it into disagreement with the numbers derived from it.
+
+    Attributes:
+        id: Unique operation identifier within the pipeline.
+        op: ``"pipeline.stage"`` or ``"pipeline.infer"``. The operation has one result and **zero
+            regions** — a federation is attribute data, not a nested graph.
+        intent: The published stage vocabulary (:class:`StageIntent` v1). ``ETL`` covers *ingest*.
+        bound: The limit the operation is up against (:class:`StageBound`).
+        input_kind / output_kind: The declared payload contract on each side.
+        expected_ms: Declared latency, or ``None`` when not recorded. Never ``0.0``.
+        provenance: Where :attr:`expected_ms` came from. Required.
+        arbitration: The federation policy. Required iff ``op == "pipeline.infer"``; forbidden
+            otherwise.
+        operands: Typed upstream results — the incoming edges.
+        result: The single output port's metadata.
+        meta: The guaranteed metadata schema (mirrors the attributes above).
+        federation: Set when several domains serve this one operation.
+        range_constraints: Bounds for every symbolic dimension in the operands/result.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str = Field(min_length=1)
+    op: Literal["pipeline.stage", "pipeline.infer"] = "pipeline.stage"
+    intent: StageIntent
+    bound: StageBound
+    input_kind: PortKind
+    output_kind: PortKind
+    expected_ms: float | None = Field(default=None, gt=0.0)
+    provenance: EvidenceStatus
+    arbitration: Arbitration | None = None
+    operands: tuple[PipelineOperand, ...] = ()
+    result: PipelineValueMeta
+    meta: PipelineNodeMeta
+    federation: FederationSpec | None = None
+    range_constraints: Mapping[str, RangeConstraint] = Field(default_factory=dict)
+
+    @field_validator("range_constraints", mode="after")
+    @classmethod
+    def _freeze_range_constraints(
+        cls, value: Mapping[str, RangeConstraint]
+    ) -> Mapping[str, RangeConstraint]:
+        """Freeze ``range_constraints`` in a read-only ``MappingProxyType``.
+
+        Args:
+            value (Mapping[str, RangeConstraint]): Validated symbolic dimension bounds.
+
+        Returns:
+            Mapping[str, RangeConstraint]: Read-only mapping proxy preventing post-init mutation.
+        """
+        return MappingProxyType(dict(value))
+
+    @property
+    def upstream_ids(self) -> tuple[str, ...]:
+        """Return producing operation IDs in :attr:`operands` declaration order.
+
+        Returns:
+            tuple[str, ...]: Upstream operation identifiers forming incoming DAG edges.
+        """
+        return tuple(operand.producer_id for operand in self.operands)
+
+    @property
+    def effective_ms(self) -> float | None:
+        """Return the latency in milliseconds contributed by this operation.
+
+        Returns :attr:`FederationSpec.derived_ms` when federated, otherwise :attr:`expected_ms`.
+
+        Returns:
+            float | None: Latency in milliseconds, or ``None`` if not recorded.
+        """
+        if self.federation is not None and self.federation.derived_ms is not None:
+            return self.federation.derived_ms
+        return self.expected_ms
+
+    @property
+    def effective_provenance(self) -> EvidenceStatus:
+        """Return the weakest provenance across the operation and its :attr:`federation`.
+
+        Uses :func:`paretoplanner.evidence.min_trust`.
+
+        Returns:
+            EvidenceStatus: Weakest :class:`paretoplanner.evidence.EvidenceStatus`.
+        """
+        if self.federation is None:
+            return self.provenance
+        return min_trust(self.provenance, self.federation.trust())
+
+    # -- validators ---------------------------------------------------------------------------
+
+    @model_validator(mode="after")
+    def _result_kind_must_match_output_kind(self) -> PipelineStageIR:
+        """The result's declared type must be the operation's ``output_kind``."""
+        if self.result.port_kind is not self.output_kind:
+            raise PydanticCustomError(
+                "port_kind_mismatch",
+                "result carries {result!r} but output_kind is {declared!r}",
+                {"result": self.result.port_kind.value, "declared": self.output_kind.value},
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _operand_kinds_must_satisfy_input_kind(self) -> PipelineStageIR:
+        """Every operand's payload must be what the operation declares it accepts.
+
+        This is the port-contract check: ``input_kind`` is what the operation accepts, ``operand.kind``
+        is what the edge carries. ``ANY`` accepts everything.
+        """
+        if self.input_kind is PortKind.ANY:
+            return self
+        for operand in self.operands:
+            if operand.kind is not self.input_kind:
+                raise PydanticCustomError(
+                    "port_kind_mismatch",
+                    "operand from {producer!r} carries {kind!r} but {stage!r} accepts {accepts!r}",
+                    {
+                        "producer": operand.producer_id,
+                        "kind": operand.kind.value,
+                        "stage": self.id,
+                        "accepts": self.input_kind.value,
+                    },
+                )
+        return self
 
     @model_validator(mode="after")
     def _no_unlabelled_latency(self) -> PipelineStageIR:
-        """A numeric latency must be labelled stronger than ``unverified`` (as for members).
-
-        This is gate ``G-ir-model``: ``expected_ms`` is never defaulted to a number, and a number is
-        never allowed to travel with the status that means "no basis".
-        """
+        """A numeric latency must be labelled stronger than ``unverified``."""
         if self.expected_ms is not None and self.provenance is EvidenceStatus.UNVERIFIED:
             raise PydanticCustomError(
                 "unlabelled_latency",
-                "stage {stage_id!r} declares expected_ms={ms} with provenance 'unverified'; "
-                "drop the number or label it",
+                "stage {stage_id!r} declares expected_ms={ms} with provenance 'unverified'",
                 {"stage_id": self.id, "ms": self.expected_ms},
             )
         return self
 
     @model_validator(mode="after")
-    def _must_not_depend_on_itself(self) -> PipelineStageIR:
-        """A self-edge is a one-node cycle; catching it here names the stage directly.
+    def _meta_must_mirror_attributes(self) -> PipelineStageIR:
+        """``meta.provenance`` / ``meta.expected_ms`` are projections, not a second source of truth."""
+        if self.meta.provenance is not self.provenance:
+            raise PydanticCustomError(
+                "meta_attribute_mismatch",
+                "meta.provenance={meta!r} != provenance={attr!r} on {stage!r}",
+                {
+                    "meta": self.meta.provenance.value,
+                    "attr": self.provenance.value,
+                    "stage": self.id,
+                },
+            )
+        if self.meta.expected_ms != self.expected_ms:
+            raise PydanticCustomError(
+                "meta_attribute_mismatch",
+                "meta.expected_ms={meta} != expected_ms={attr} on {stage!r}",
+                {"meta": self.meta.expected_ms, "attr": self.expected_ms, "stage": self.id},
+            )
+        return self
 
-        :func:`topological_order` would also catch it, but with less context: this message can say
-        which stage and which edge, at the point of construction.
-        """
+    @model_validator(mode="after")
+    def _federation_rules(self) -> PipelineStageIR:
+        """``pipeline.infer`` requires a federation and a policy; ``pipeline.stage`` forbids both."""
+        if self.op == "pipeline.infer":
+            if self.federation is None or self.arbitration is None:
+                raise PydanticCustomError(
+                    "illegal_federation_region",
+                    "{stage!r} is pipeline.infer but has federation={fed} arbitration={arb}",
+                    {
+                        "stage": self.id,
+                        "fed": self.federation is not None,
+                        "arb": self.arbitration.value if self.arbitration else None,
+                    },
+                )
+            if self.intent not in (StageIntent.PREFILL, StageIntent.DECODE):
+                raise PydanticCustomError(
+                    "federation_intent_not_infer",
+                    "{stage!r} federates intent {intent!r}; only prefill or decode may federate",
+                    {"stage": self.id, "intent": self.intent.value},
+                )
+            expected = self.arbitration.expected_aggregation
+            if self.federation.aggregation != expected:
+                raise PydanticCustomError(
+                    "federation_aggregation_mismatch",
+                    "arbitration {arbitration!r} implies aggregation {expected!r}, got {actual!r}",
+                    {
+                        "arbitration": self.arbitration.value,
+                        "expected": expected,
+                        "actual": self.federation.aggregation,
+                    },
+                )
+            if self.expected_ms != self.federation.derived_ms:
+                raise PydanticCustomError(
+                    "federation_derived_mismatch",
+                    "expected_ms={ms} != federation.derived_ms={derived} on {stage!r}",
+                    {
+                        "ms": self.expected_ms,
+                        "derived": self.federation.derived_ms,
+                        "stage": self.id,
+                    },
+                )
+            # Spec §3.5: "Operation provenance is min_trust(*member_provenances); declared by the
+            # federation rule, not inferred". Enforced here so the dossier's `provenance` attribute
+            # (not the `effective_provenance` property) cannot overstate the federation.
+            weakest = self.federation.trust()
+            if self.provenance is not weakest:
+                raise PydanticCustomError(
+                    "federation_provenance_mismatch",
+                    "operation provenance {declared!r} != weakest member {weakest!r} on {stage!r}",
+                    {"declared": self.provenance.value, "weakest": weakest.value, "stage": self.id},
+                )
+        elif self.federation is not None or self.arbitration is not None:
+            raise PydanticCustomError(
+                "illegal_federation_region",
+                "{stage!r} is pipeline.stage but carries federation/arbitration",
+                {"stage": self.id},
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _static_split_must_account_for_all_traffic(self) -> PipelineStageIR:
+        """For ``static_split``, shares must total 100 % (±0.5)."""
+        if self.arbitration is not Arbitration.STATIC_SPLIT or self.federation is None:
+            return self
+        total = sum(member.share_pct for member in self.federation.members)
+        if abs(total - 100.0) > 0.5:
+            raise PydanticCustomError(
+                "federation_share_total",
+                "static_split shares total {total} %, expected 100 +/- 0.5 (members: {members})",
+                {
+                    "total": round(total, 3),
+                    "members": ", ".join(
+                        f"{m.domain_id}={m.share_pct}" for m in self.federation.members
+                    ),
+                },
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _symbols_must_be_bounded(self) -> PipelineStageIR:
+        """Every symbolic dimension must have a declared range constraint."""
+        symbols: set[str] = set(self.result.symbols())
+        # `meta.val` may be a single value or a pytree of values/symbols; both must be bounded.
+        if isinstance(self.meta.val, PipelineValueMeta):
+            symbols |= set(self.meta.val.symbols())
+        elif isinstance(self.meta.val, tuple):
+            for entry in self.meta.val:
+                if isinstance(entry, PipelineValueMeta):
+                    symbols |= set(entry.symbols())
+                elif isinstance(entry, str):
+                    symbols.add(entry)
+        for operand in self.operands:
+            if operand.val is not None:
+                symbols |= set(operand.val.symbols())
+        unbounded = sorted(symbols - set(self.range_constraints))
+        if unbounded:
+            raise PydanticCustomError(
+                "unknown_symint",
+                "symbolic dimensions {symbols} have no range_constraints on {stage!r}",
+                {"symbols": ", ".join(unbounded), "stage": self.id},
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _must_not_depend_on_itself(self) -> PipelineStageIR:
+        """A self-edge is a one-operation cycle; catching it here names the stage directly."""
         if self.id in self.upstream_ids:
             raise PydanticCustomError(
                 "cycle_detected",
@@ -578,72 +764,26 @@ class PipelineStageIR(BaseModel):
             )
         return self
 
-    @property
-    def effective_ms(self) -> float | None:
-        """The latency this node contributes, federation included.
-
-        For an ordinary stage that is :attr:`expected_ms`. For a federated one it is the federation's
-        ``derived_ms`` — the members' aggregate, not the (usually absent) node-level number — so a
-        caller computing a critical path does not have to know which shape it is holding.
-        """
-        if self.federation is not None and self.federation.derived_ms is not None:
-            return self.federation.derived_ms
-        return self.expected_ms
-
-    @property
-    def effective_provenance(self) -> EvidenceStatus:
-        """The provenance a consumer should believe: the weakest of node and federation.
-
-        A federated stage inherits its members' weakest status even when the node itself declares a
-        stronger one, because the latency reported is the federation's.
-        """
-        if self.federation is None:
-            return self.provenance
-        return min_trust(self.provenance, self.federation.trust())
-
 
 def topological_order(stages: Sequence[PipelineStageIR]) -> tuple[PipelineStageIR, ...]:
-    """Validate a pipeline's edges and return its stages in dependency order.
+    """Validate DAG edges and port contracts, and return operations in topological order.
 
-    Three failures are *rejections*, not warnings, each with a named reason:
+    Performs deterministic Kahn's topological sort (breaking ties alphabetically by ``id``), then
+    verifies each :class:`PipelineOperand` matches its producer's :attr:`PipelineStageIR.result`.
 
-    * ``duplicate_stage_id`` — two stages share an id, so an edge naming it is ambiguous and a
-      dossier breakdown would double-count.
-    * ``dangling_edge`` — a stage lists an upstream that exists nowhere. The alternative (treating it
-      as a root) would change the graph silently, and the topology in the dossier would not be the
-      topology in the file.
-    * ``cycle_detected`` — the graph has no order at all. The message prints the cycle path by stage
-      name (``a -> b -> a``) because "cycle detected" alone sends the reader hunting.
-    * ``port_kind_mismatch`` — an edge's payload is not what the downstream stage accepts: the
-      pipeline-IR analogue of the ``InvalidArgument`` that vLLM and ONNX Runtime raise when a
-      tensor's type does not match the consumer's expectation. :attr:`PortKind.ANY` on either end
-      suppresses the check, and declaring it is a deliberate act.
+    Args:
+        stages (Sequence[PipelineStageIR]): Pipeline operations (:class:`PipelineStageIR`) in any
+            order.
 
-    The order is **deterministic**: among stages whose dependencies are satisfied, ids are emitted in
-    sorted order, so two runs over the same pipeline produce byte-identical output and the golden
-    digest in ``G-ir-roundtrip`` is stable.
+    Returns:
+        tuple[PipelineStageIR, ...]: Operations ordered so every producer precedes its consumers.
 
-    Parameters
-    ----------
-    stages
-        The pipeline's nodes, in any order.
-
-    Returns
-    -------
-    tuple[PipelineStageIR, ...]
-        The same nodes, each appearing after all of its ``upstream_ids``.
-
-    Raises
-    ------
-    TopologyError
-        With ``reason`` in ``{"duplicate_stage_id", "dangling_edge", "cycle_detected"}``.
-    PortContractError
-        With ``reason == "port_kind_mismatch"``.
-
-    Examples
-    --------
-    >>> [stage.id for stage in topological_order((decode, prefill, ingest))]  # doctest: +SKIP
-    ['ingest', 'prefill', 'decode']
+    Raises:
+        TopologyError: Raised from :class:`paretoplanner.pipeline.errors.TopologyError` with
+            reason ``"duplicate_stage_id"``, ``"dangling_edge"``, or ``"cycle_detected"``.
+        PortContractError: Raised from :class:`paretoplanner.pipeline.errors.PortContractError`
+            with reason ``"operand_mismatch"`` when an operand's ``kind`` disagrees with its
+            producer's ``result.port_kind``.
     """
     by_id: dict[str, PipelineStageIR] = {}
     for stage in stages:
@@ -651,30 +791,13 @@ def topological_order(stages: Sequence[PipelineStageIR]) -> tuple[PipelineStageI
             raise TopologyError("duplicate_stage_id", f"stage id {stage.id!r} appears twice")
         by_id[stage.id] = stage
 
-    # Dangling edges are checked before ordering: a missing upstream would otherwise look exactly
-    # like a satisfied dependency once the missing node is absent from the graph.
     for stage in stages:
-        for upstream_id in stage.upstream_ids:
-            if upstream_id not in by_id:
+        for operand in stage.operands:
+            if operand.producer_id not in by_id:
                 raise TopologyError(
                     "dangling_edge",
-                    f"stage {stage.id!r} lists upstream {upstream_id!r}, which is not in the "
+                    f"stage {stage.id!r} lists upstream {operand.producer_id!r}, which is not in the "
                     f"pipeline ({len(by_id)} stages: {', '.join(sorted(by_id))})",
-                )
-
-    # Edge payload contract: the downstream stage must accept what the upstream produces. Checked
-    # before ordering so a mismatched edge is named as such rather than surfacing as a wrong number.
-    for stage in stages:
-        for upstream_id in stage.upstream_ids:
-            produced = by_id[upstream_id].output_kind
-            accepted = stage.input_kind
-            if PortKind.ANY in (produced, accepted):
-                continue
-            if produced is not accepted:
-                raise PortContractError(
-                    "port_kind_mismatch",
-                    f"edge {upstream_id} -> {stage.id} carries {produced.value!r} but "
-                    f"{stage.id!r} accepts {accepted.value!r}",
                 )
 
     remaining: dict[str, set[str]] = {stage.id: set(stage.upstream_ids) for stage in stages}
@@ -692,26 +815,32 @@ def topological_order(stages: Sequence[PipelineStageIR]) -> tuple[PipelineStageI
         for ups in remaining.values():
             ups.difference_update(ready)
 
+    # The payload contract is checked **after** the graph is known to be orderable: a cyclic graph is
+    # the more fundamental defect, and reporting a port mismatch from inside a cycle would send the
+    # reader to the wrong place.
+    for stage in stages:
+        for operand in stage.operands:
+            producer = by_id[operand.producer_id]
+            # The operand's declared kind must match what the producer actually emits, or an edge
+            # can carry a payload neither end agreed on.
+            if operand.kind is not producer.result.port_kind:
+                raise PortContractError(
+                    "operand_mismatch",
+                    f"operand from {operand.producer_id!r} claims {operand.kind.value!r} but that "
+                    f"operation's result is {producer.result.port_kind.value!r}",
+                )
     return tuple(ordered)
 
 
 def _find_cycle(remaining: Mapping[str, Iterable[str]]) -> list[str]:
-    """Find one concrete cycle path among the stages that never became ready.
+    """Find a concrete cycle path among operations that failed topological ordering.
 
-    Kahn's algorithm proves a cycle exists but not which nodes form it; a reader needs the path. The
-    search is depth-first over the residual graph and returns e.g. ``["a", "b"]`` for the cycle
-    ``a -> b -> a`` (the caller prints the closing edge).
+    Args:
+        remaining (Mapping[str, Iterable[str]]): Unscheduled operation IDs mapped to their
+            remaining unsatisfied upstream IDs.
 
-    Parameters
-    ----------
-    remaining
-        Nodes that were never emitted, mapped to the upstreams still unsatisfied. The residual graph
-        is guaranteed to contain at least one cycle by the time this is called.
-
-    Returns
-    -------
-    list[str]
-        Stage ids along the cycle, in traversal order, without repeating the entry point.
+    Returns:
+        list[str]: Stage IDs along the cycle in traversal order without repeating the start node.
     """
     state: dict[str, int] = {}  # 0 = unseen, 1 = on stack, 2 = done
     path: list[str] = []

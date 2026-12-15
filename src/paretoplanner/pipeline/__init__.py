@@ -18,7 +18,10 @@ the topology those three act on.
 """
 
 from paretoplanner.pipeline.errors import (
+    DialectError,
+    ExportAlignmentError,
     FederationError,
+    LoweringError,
     PipelineIRError,
     PortContractError,
     ProvenanceError,
@@ -29,10 +32,15 @@ from paretoplanner.pipeline.errors import (
 )
 from paretoplanner.pipeline.ir import (
     Arbitration,
+    ConversionTarget,
     FederationMember,
     FederationSpec,
+    PipelineNodeMeta,
+    PipelineOperand,
     PipelineStageIR,
+    PipelineValueMeta,
     PortKind,
+    RangeConstraint,
     topological_order,
 )
 from paretoplanner.pipeline.vendor_errors import (
@@ -50,12 +58,20 @@ __all__ = [
     "Arbitration",
     "FederationError",
     "FederationMember",
+    "ConversionTarget",
+    "DialectError",
+    "ExportAlignmentError",
     "FederationSpec",
+    "LoweringError",
     "PipelineIRError",
+    "PipelineNodeMeta",
+    "PipelineOperand",
     "PipelineStageIR",
+    "PipelineValueMeta",
     "PortContractError",
     "PortKind",
     "ProvenanceError",
+    "RangeConstraint",
     "TopologyError",
     "VendorException",
     "classify",

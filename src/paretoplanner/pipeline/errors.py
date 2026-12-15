@@ -35,7 +35,10 @@ from __future__ import annotations
 from paretoplanner.pipeline.vendor_errors import available_bases, imported
 
 __all__ = [
+    "DialectError",
+    "ExportAlignmentError",
     "FederationError",
+    "LoweringError",
     "PipelineIRError",
     "PortContractError",
     "ProvenanceError",
@@ -52,14 +55,32 @@ REASONS: frozenset[str] = frozenset(
         "dangling_edge",
         "cycle_detected",
         "port_kind_mismatch",
+        "operand_mismatch",
         # provenance (Spec 16, over the Spec 15 vocabulary)
         "unlabelled_latency",
+        "unlabelled_number",
+        "missing_provenance",
+        "unverified_range_constraint",
+        "invalid_range_constraint",
+        # torch.export alignment (Spec 16)
+        "missing_meta_field",
+        "meta_attribute_mismatch",
+        "unknown_symint",
         # federation (Spec 16)
         "federation_needs_members",
         "federation_share_total",
         "unknown_federation_target",
-        "aggregation_mismatch",
+        "federation_aggregation_mismatch",
+        "federation_derived_mismatch",
+        "federation_provenance_mismatch",
+        "federation_intent_not_infer",
+        "illegal_federation_region",
         "duplicate_domain_id",
+        # dialect + lowering (Spec 16)
+        "unlabelled_target",
+        "illegal_operation",
+        "operation_has_regions",
+        "unlegalizable_operation",
     }
 )
 
@@ -83,7 +104,15 @@ class PipelineIRError(*available_bases()):
     """
 
     def __init__(self, reason: str, detail: str = "") -> None:
-        """Build the error. ``reason`` is validated against :data:`REASONS`."""
+        """Initialize a pipeline IR error with a validated reason code.
+
+        Args:
+            reason (str): Named failure code; must belong to :data:`REASONS`.
+            detail (str): Human-readable context (stage IDs, edge endpoints, or cycle path).
+
+        Raises:
+            ValueError: If ``reason`` is not in :data:`REASONS`.
+        """
         if reason not in REASONS:
             raise ValueError(
                 f"unknown pipeline reason {reason!r}; add it to REASONS deliberately "
@@ -95,11 +124,11 @@ class PipelineIRError(*available_bases()):
 
     @staticmethod
     def vendor_bases() -> tuple[type[BaseException], ...]:
-        """The real vendor exception classes this class inherited, in MRO order.
+        """Return the installed vendor exception classes inherited by :class:`PipelineIRError`.
 
         Returns:
-            The classes imported from torch/vllm/triton that are installed here, excluding
-            ``ValueError``. Empty on a bare install — a valid state, not a failure.
+            tuple[type[BaseException], ...]: Imported classes from ``torch``, ``vllm``, or
+            ``triton`` in MRO order (excluding ``ValueError``). Empty on a bare install.
         """
         return tuple(base for base in available_bases() if base is not ValueError)
 
@@ -114,7 +143,8 @@ class TopologyError(PipelineIRError):
 
 class PortContractError(PipelineIRError):
     """Two adjacent stages disagree about the payload crossing the edge between them.
-
+    TODO: can you implement this with the interfaces of each GPU configuration that might not be connected
+    with the hosting of the given error.
     Raised when a stage's ``output_kind`` is not accepted by the downstream stage's ``input_kind``
     — the pipeline-IR analogue of the ``InvalidArgument`` that vLLM and ONNX Runtime raise when a
     tensor's type does not match what the consumer expects.
@@ -134,19 +164,30 @@ class FederationError(PipelineIRError):
     target, or an aggregation that does not follow from the arbitration policy."""
 
 
-def reason_of(exc: BaseException) -> str | None:
-    """The named reason behind a pipeline-topology failure, whichever channel raised it.
+class DialectError(PipelineIRError):
+    """The ``pipeline`` dialect contract was broken: an operation outside the namespace, an
+    operation carrying regions where the dialect allows none, or a type/attribute mismatch."""
 
-    Graph failures arrive as :class:`PipelineIRError` (or a family subclass). Model failures cannot:
-    pydantic wraps anything a validator raises in a ``ValidationError``, so those raise
-    :class:`pydantic_core.PydanticCustomError` with the **same** reason as the error ``type``. One
-    accessor means a caller — or a gate — never has to substring-match a message.
+
+class ExportAlignmentError(PipelineIRError):
+    """The torch.export alignment was broken: a guaranteed ``meta`` field is missing, ``meta``
+    diverges from the operation's attributes, or a symbolic dimension has no range constraint."""
+
+
+class LoweringError(PipelineIRError):
+    """Progressive lowering failed: an operation cannot be legalized for the declared conversion
+    target and was refused rather than silently dropped."""
+
+
+def reason_of(exc: BaseException) -> str | None:
+    """Extract the named failure reason from a :class:`PipelineIRError` or ``ValidationError``.
 
     Args:
-        exc: The exception to inspect.
+        exc (BaseException): Exception raised by :func:`paretoplanner.pipeline.ir.topological_order`
+            or a :class:`pydantic.BaseModel` validator (:class:`pydantic.ValidationError`).
 
     Returns:
-        The reason string, or ``None`` if this is not a pipeline failure.
+        str | None: The named reason string, or ``None`` if ``exc`` is not a pipeline failure.
     """
     if isinstance(exc, PipelineIRError):
         return exc.reason
@@ -159,21 +200,20 @@ def reason_of(exc: BaseException) -> str | None:
 
 
 def vendor_bases() -> tuple[type[BaseException], ...]:
-    """The vendor exception classes attached to :class:`PipelineIRError` in this environment.
-
-    A module-level convenience over :meth:`PipelineIRError.vendor_bases`, for callers that do not
-    want to reference the class.
+    """Return the vendor exception classes attached to :class:`PipelineIRError`.
 
     Returns:
-        The imported vendor classes, most-derived first; empty when none are installed.
+        tuple[type[BaseException], ...]: Imported vendor exception classes in MRO order,
+        excluding ``ValueError``. Empty when no vendor packages are installed.
     """
     return tuple(base for base in available_bases() if base is not ValueError)
 
 
 def imported_vendors() -> tuple[str, ...]:
-    """The vendor packages whose exception classes were found, for diagnostics and tests.
+    """Return the sorted names of vendor packages contributing base classes.
 
     Returns:
-        Package names (``"torch"``, ``"vllm"``, ``"triton"``) that contributed a base class here.
+        tuple[str, ...]: Package names (e.g., ``"torch"``, ``"vllm"``, ``"triton"``) loaded in
+        this environment.
     """
     return tuple(sorted({v.package for v in imported()}))

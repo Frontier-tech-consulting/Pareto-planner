@@ -1,149 +1,276 @@
 # Spec 16 — Pipeline IR: the typed topology of an end-to-end inference pipeline
 
 **Layer:** L1–L2 (topology between data plane and simulator) · **Wave:** W1
-**Status:** IN PROGRESS · 7 gates, all pending — the contract exists before the code, which is the point
-**Home:** `src/paretoplanner/pipeline/` (new package: `ir.py`, `builder.py`)
+**Status:** IN PROGRESS · 10 gates, all pending — the contract exists before the code, which is the point
+**Home:** `src/paretoplanner/pipeline/` (`ir.py`, `builder.py`, `dialect.py`, `lowering.py`)
 **Ticket:** #7 (S3.1)
 **Neighbours:** Spec 15 (ISA/backend vocabulary), Spec 13 (KV, lowering seam), Spec 02 (benchmark matrix),
 Spec 14 (e2e scenarios), `dataplane/` (ETL execution)
 
-> **Why this spec exists.** The planner prices a *stage* and then a *node*; it has never held a description of the
-> pipeline those stages form. So a bottleneck upstream of the GPU — ingestion, tokenisation, host post-processing —
-> is invisible, and so is the case this spec was extended for: **one inference stage executed by several federated
-> domains at once** (an edge datacentre running AMD *and* NVIDIA, arbitrating between them).
+> **Why this spec exists.** The planner prices a *stage* and then a *node*; it has never held a standard description of the pipeline those stages form. So a bottleneck upstream of the GPU — ingestion, tokenisation, host post-processing — is invisible, and so is the case this spec was extended for: **one inference stage executed by several federated domains at once** (an edge datacentre running AMD *and* NVIDIA, arbitrating between them). The interoperability layer is **torch.export IR** for graph/value alignment and **MLIR** for dialect/conversion/legalization discipline.
 
 ---
 
 ## 1. Problem
 
-Three symptoms:
+Four symptoms:
 
-1. `WorkloadSpec.stages` is not a pipeline. Its `kind` is a **port** kind (`serving|runtime|kernel|cluster|edge`),
-   so nothing records that tokenisation precedes prefill or that post-processing follows decode.
-2. There is no place to say "this stage runs on two vendors at once". `simulate/partition.py` splits *prefill from
-   decode*; it cannot express one stage replicated or arbitrated across an AMD and an NVIDIA domain.
+1. `WorkloadSpec.stages` is not a pipeline. Its `kind` is a **port** kind (`serving|runtime|kernel|cluster|edge`), so nothing records that tokenisation precedes prefill or that post-processing follows decode.
+2. There is no place to say “this stage runs on two vendors at once”. `simulate/partition.py` splits *prefill from decode*; it cannot express one stage replicated or arbitrated across an AMD and an NVIDIA domain.
 3. The dossier reports an aggregate latency, so a reviewer cannot see **which stage** dominates.
+4. There is no standard interop contract: the pipeline cannot be described once as a typed graph and lowered progressively across model architectures and vendors.
 
 ## 2. What this spec owns
 
 | Owns | Not owned |
 |---|---|
-| The **topology**: typed nodes, explicit edges, topological order | **Stage placement** — which device runs a node (Spec 13, `simulate/partition.py`) |
-| The **port contract** between nodes (`PortKind`) | **Costing** — a node's price (Spec 13 roofline) |
-| **Declared** per-node latency and its provenance | **Measurement** — where a latency came from (Spec 14 probes) |
-| The **federation** of one stage across several execution domains, and its arbitration | The **ETL declaration** and its execution (`dataplane/spec.py`) |
+| The **MLIR `pipeline` dialect**: namespace, operations, types, attributes | MLIR core implementation; target dialect semantics |
+| The **topology**: typed operations, explicit operand edges, topological order | **Stage placement** — which device runs a node (Spec 13, `simulate/partition.py`) |
+| The **port contract** between operations (`PortKind` as dialect types) | **Costing** — a node’s price (Spec 13 roofline) |
+| **Declared** per-operation latency and its mandatory provenance attribute | **Measurement** — where a latency came from (Spec 14 probes) |
+| **torch.export Node-like alignment**: op identity, typed operands/result, guaranteed meta, `FakeTensor`-style value metadata, `SymInt`, `range_constraints`, Pytree mapping | `ExportedProgram` graph, lifted weights, `graph_signature`, tensor operator semantics |
+| The **federation** of one stage across several execution domains, and its `arbitration` attribute | The **ETL declaration** and its execution (`dataplane/spec.py`) |
+| **Progressive lowering seam**: `pipeline` → per-target dialect, explicit conversion target, legalization, named failure | Vendor/ISA branches inside `simulate/`, `planner/`, or `pipeline/`; vendor semantics live at adapter boundaries |
 
 **Vocabulary is borrowed, never re-declared.** `intent` is the published `StageIntent` v1
 (`prefill|decode|preprocess|postprocess|etl` — so *ingest* is `etl`); `bound` is the published `StageBound`
-(`compute|memory_bandwidth|host_throughput`); `provenance` is the published `Provenance`. Only `PortKind` is new.
+(`compute|memory_bandwidth|host_throughput`); `provenance` is the published `Provenance`. `PortKind` is the dialect type set; `Arbitration` is a dialect attribute enum. Neither re-declares stage vocabulary.
 
 ## 3. Data contracts
 
+### 3.1 MLIR dialect framing
+
+| MLIR concept | `pipeline` realization | Contract |
+|---|---|---|
+| Dialect | `pipeline` | Unique namespace for operations, types, attributes |
+| Operation | `pipeline.module`, `pipeline.stage`, `pipeline.infer` | `pipeline.stage` / `pipeline.infer`: operands are upstream results; one result; attributes; **zero regions** |
+| Block | Top-level sequential operation list | `topological_order()` is the block order; edges remain operand references |
+| Region | `pipeline.module` may contain one region/block | Stage/infer operations contain no regions; federation is not a nested graph |
+| Type | `!pipeline.bytes`, `!pipeline.tensor`, `!pipeline.token_ids`, `!pipeline.kv_cache`, `!pipeline.structured`, `!pipeline.any` | `PortKind` is the type set |
+| Attribute | `intent`, `bound`, `expected_ms`, `provenance`, `arbitration`, `federation`, `range_constraints`, `source_ref`, `meta` | `expected_ms` / `provenance` / `arbitration` are attributes, not inferred fields |
+| Conversion | `pipeline` → target dialect | Inter/intra-dialect transformation inside MLIR-style IR |
+| Translation | MLIR-style IR ↔ JSON / `WorkloadSpec` / dossier | External representation; not legalization |
+| Conversion target | `ConversionTarget` | Declares legal ops, types, required attributes for a target dialect |
+| Legalization | Rewrite or fail | An operation that cannot satisfy the target fails with a named reason; never silently dropped |
+| Progressive lowering | `pipeline` → per-target dialect | Each level more concrete; target adapters inject targets at boundaries |
+
+### 3.2 torch.export IR alignment
+
+| torch.export IR | `pipeline` alignment |
+|---|---|
+| `ExportedProgram` = graph + lifted weights + `graph_signature` | **Peer graph dialect** at the model-stage boundary, referenced by `source_ref`; weights/signature are not copied into pipeline topology |
+| `Graph` = DAG of `Node`s | Pipeline operations form a DAG; operand edges replace implicit Python args |
+| `Node.op` / `target` | Namespaced `op`: `pipeline.stage` or `pipeline.infer` |
+| `Node` operands / results | Typed operands (`PipelineOperand`) and one output-port result (`PipelineValueMeta`) |
+| `Node.meta` guaranteed schema | `PipelineNodeMeta` guarantees `stack_trace`, `val`, `nn_module_stack`, `provenance`, `expected_ms`, `source_ref` |
+| `stack_trace` | Declaration site of the pipeline operation (builder call or compiler synthesis site) |
+| `val` | Result value metadata; `FakeTensor`-style for tensors, `SymInt` for symbolic scalars, tuple/list forms where declared |
+| `nn_module_stack` | Source module stack when supplied by a peer graph adapter; otherwise explicit `None` |
+| `FakeTensor` (`size: List[SymInt]`, `dtype`, `device`) | `PipelineValueMeta.size` / `dtype` / `device` |
+| `SymInt` | `int | str` symbol; symbols must appear in `range_constraints` |
+| `range_constraints` | Mapping from symbolic shape symbol to labelled bounds |
+| Pytree-able types | Compatibility mapping to `PortKind`; `token_ids` and `kv_cache` are explicit refinements, not inferred classifications |
+
+**ExportedProgram ladder decision.** `ExportedProgram` is a **peer** graph dialect, not a source dialect that `pipeline` lowers from. Justification: `pipeline` models host/ETL/postprocess/federation topology and declared evidence that a single `ExportedProgram` does not own; `ExportedProgram` models tensor computation, lifted weights, and graph signature inside model stages. Adapters may translate between them at the boundary, but `pipeline` legalization targets per-target dialects, not `torch.export`.
+
+### 3.3 Pytree-able type mapping to `PortKind`
+
+| Pytree category | Pytree types | Default `pipeline` type | Explicit refinements |
+|---|---|---|---|
+| Leaf | `Tensor` | `!pipeline.tensor` | `!pipeline.token_ids`, `!pipeline.kv_cache` only when declared |
+| Leaf | `Scalar`, `int`, `float`, `bool`, `str`, `ScalarType`, `Layout`, `MemoryFormat`, `Device` | `!pipeline.structured` | None |
+| Container | `Tuple`, `List`, `Dict`, `NamedTuple`, `Dataclass` | `!pipeline.structured` | `!pipeline.token_ids` if declared and all leaves are `Tensor` / `int`; `!pipeline.kv_cache` if declared and all leaves are `Tensor` |
+| External byte stream | No Pytree leaf mapping | `!pipeline.bytes` | Declared only; never inferred from `str` |
+| Wildcard | No Pytree mapping | `!pipeline.any` | Declared escape hatch for multi-input stages |
+
+The mapping is a **type compatibility table**, not a payload classifier. `token_ids` and `kv_cache` require an explicit `PortKind` declaration; dtype, device, shape, or vendor never infer them.
+
+### 3.4 Frozen Python models
+
 ```python
-class PortKind(StrEnum):            # new: nothing in the repo names what crosses an edge
+# Borrowed, never re-declared here: StageIntent, StageBound, Provenance.
+
+class PortKind(StrEnum):            # dialect type set
     BYTES = "bytes"; TENSOR = "tensor"; TOKEN_IDS = "token_ids"
     KV_CACHE = "kv_cache"; STRUCTURED = "structured"
     ANY = "any"                     # declared wildcard: a multi-input stage (decode reads KV + tokens)
 
-class Arbitration(StrEnum):         # how federated members decide who serves a token / a request
-    STATIC_SPLIT = "static_split"   # declared shares; latency = max(member), throughput summed
-    LATENCY = "latency"             # the fastest member serves; latency = min(member)
-    FAILOVER = "failover"           # the primary serves; a peer only on failure
-    COLLABORATE = "collaborate"     # members split one request's work (prefill here, decode there)
+class Arbitration(StrEnum):         # operation attribute on pipeline.infer
+    STATIC_SPLIT = "static_split"   # declared shares; latency = max(member)
+    LATENCY = "latency"             # fastest member serves; latency = min(member)
+    FAILOVER = "failover"           # members[0] is primary; peer only on failure
+    COLLABORATE = "collaborate"     # members split one stage's work; latency = sum(member)
+
+SymInt = int | str                  # str is a symbolic symbol named in range_constraints
+
+class RangeConstraint(BaseModel):   # frozen
+    lower: int
+    upper: int | None
+    provenance: Provenance          # labels numeric bounds; mandatory
+
+class PipelineValueMeta(BaseModel): # frozen; FakeTensor idea
+    size: tuple[SymInt, ...] | None
+    dtype: str | None
+    device: str | None
+    port_kind: PortKind
+
+class PipelineOperand(BaseModel):   # frozen; typed upstream result
+    producer_id: str
+    kind: PortKind
+    val: PipelineValueMeta | None
+
+class PipelineNodeMeta(BaseModel):  # frozen; guaranteed schema
+    stack_trace: str                # declaration site
+    val: PipelineValueMeta | tuple[PipelineValueMeta | SymInt, ...] | None
+    nn_module_stack: tuple[str, ...] | None
+    provenance: Provenance          # mirrors operation attribute
+    expected_ms: float | None       # mirrors operation attribute; None = not recorded
+    source_ref: str | None          # peer ExportedProgram reference, if any
 
 class FederationMember(BaseModel):  # frozen
     domain_id: str                  # "edge-amd", "cloud-nvidia"
-    target_key: str                 # a key of targets.TARGETS — validated, never invented
-    share_pct: float                # 0 < share <= 100
+    target_key: str                 # key of targets.TARGETS; validated, never invented
+    share_pct: float                # 0 < share <= 100; labelled by provenance
     expected_ms: float | None
-    provenance: Provenance
+    provenance: Provenance          # labels share_pct and expected_ms
+    notes: str | None = None        # evidence summary; must name something re-derivable
 
-class FederationSpec(BaseModel):    # frozen — attached to ONE stage
-    arbitration: Arbitration
-    members: tuple[FederationMember, ...]   # >= 2 for a federation
-    aggregation: Literal["max", "min", "primary", "sum"]  # named, so a reader knows how derived_ms was made
+class FederationSpec(BaseModel):    # frozen; attribute of ONE operation
+    members: tuple[FederationMember, ...]   # >= 2
+    aggregation: Literal["max", "min", "primary", "sum"]
     derived_ms: float | None
 
-class PipelineStageIR(BaseModel):   # frozen
+class PipelineStageIR(BaseModel):   # frozen; one MLIR operation
     id: str
+    op: Literal["pipeline.stage", "pipeline.infer"]
     intent: StageIntent
     bound: StageBound
     input_kind: PortKind
     output_kind: PortKind
-    expected_ms: float | None       # None = not recorded; a number requires a provenance
-    provenance: Provenance
-    upstream_ids: tuple[str, ...] = ()
+    expected_ms: float | None       # attribute; None = not recorded
+    provenance: Provenance          # attribute; mandatory, never inferred
+    arbitration: Arbitration | None # attribute; required iff op == pipeline.infer
+    operands: tuple[PipelineOperand, ...] = ()
+    result: PipelineValueMeta       # single output port
+    meta: PipelineNodeMeta          # guaranteed schema; mirrors attributes
     federation: FederationSpec | None = None
+    range_constraints: dict[str, RangeConstraint] = {}
+
+    @property
+    def upstream_ids(self) -> tuple[str, ...]:
+        return tuple(operand.producer_id for operand in self.operands)
+
+class ConversionTarget(BaseModel):  # frozen; injected by target adapter
+    dialect: str
+    legal_ops: frozenset[str]
+    legal_types: frozenset[PortKind]
+    required_attrs: frozenset[str]
+    provenance: Provenance
 ```
 
-**Errors are a hierarchy, and it inherits the real vendor classes.** `pipeline/errors.py` defines
-`PipelineIRError` (carrying a named `reason`) with a family per failure kind — `TopologyError`,
-`PortContractError`, `ProvenanceError`, `FederationError`. `pipeline/vendor_errors.py` **imports the exception
-classes from torch, vLLM and Triton themselves** (never re-declaring their names) and `PipelineIRError` inherits
-the ones installed here, ordered so Python's C3 linearization accepts them. The classes are also used in the
-other direction: `classify(exc)` maps a real vendor failure to the pipeline reason it corresponds to, and
-`owner_of(reason)` says which spec handles it. See `DECISIONS.md` for the failure register.
+**Attribute/meta rule.** `expected_ms`, `provenance`, and `arbitration` are operation attributes. `meta.expected_ms` and `meta.provenance` are guaranteed projections of those attributes, not a second source of truth; divergence raises `meta_attribute_mismatch`. `meta.source_ref` must equal `source_ref` when present.
 
-**The federation is the `infer` node.** It is not sugar for `prefill + decode`: it is *one* stage executed by
-several domains, and it carries the members, the arbitration policy and the aggregation. Two consequences, both
-deliberate:
+**Errors are a hierarchy.** `pipeline/errors.py` defines `PipelineIRError` (carrying a named `reason`) with families: `TopologyError`, `PortContractError`, `ProvenanceError`, `FederationError`, `DialectError`, `ExportAlignmentError`, `LoweringError`. Vendor exception classification belongs to adapter boundaries; `pipeline/` does not import vendor exception classes or branch on vendor/ISA.
 
-- **Pipeline-splitting across vendors is not a federation.** "Prefill on AMD, decode on NVIDIA" is two ordinary
-  nodes with an edge (`prefill → decode`); the IR already expresses it, and a federation node would hide the two
-  different physics. A `COLLABORATE` federation exists for the case where *one* stage's work is divided.
-- **A federation is not a second graph.** Members live inside the node, so cycle detection and topological order
-  stay a property of nodes only. A federation cannot contain a stage that depends on it.
+### 3.5 Federation contract
 
-**Derived latency is labelled, never silently aggregated.** `aggregation` names how `derived_ms` was produced
-(`max` for a static split, `min` for latency arbitration, `primary` for failover, `sum` for collaborate), and the
-node's `provenance` is the **weakest** member provenance (`evidence.min_trust`) — one unmeasured member makes the
-whole federation unmeasured.
+The federation is the `pipeline.infer` operation. It is not sugar for `prefill + decode`: it is *one* stage executed by several domains, and it carries members, `arbitration`, aggregation, and derived latency as attributes.
+
+| Rule | Contract |
+|---|---|
+| One operation | `pipeline.infer` has one result and zero regions; members are attribute data, not operands |
+| Intent | `intent` is `prefill` or `decode`; otherwise `federation_intent_not_infer` |
+| Arbitration | `arbitration` is mandatory for `pipeline.infer`; absent for `pipeline.stage` |
+| Aggregation | `static_split → max`, `latency → min`, `failover → primary`, `collaborate → sum`; mismatch raises `federation_aggregation_mismatch` |
+| Derived latency | `derived_ms` equals the named aggregation of member `expected_ms`; if any required member latency is `None`, `derived_ms is None`; mismatch raises `federation_derived_mismatch` |
+| Node latency | `expected_ms == derived_ms` for `pipeline.infer` |
+| Provenance | Operation provenance is `evidence.min_trust(*member_provenances)`; declared by the federation rule, not inferred from target or measurement |
+| Shares | `static_split` shares sum to 100 ± 0.5; otherwise `federation_share_total` |
+| Targets | Every `target_key` exists in `TARGETS`; otherwise `unknown_federation_target` |
+| Notes | `notes` is optional free text, but it carries the **evidence** for the member: the device, the delegate breakdown, and the job id a reviewer can open. A member whose model differs from its peers must say so here — a number that is not comparable must not look comparable |
+| No nested graph | A federation cannot contain a stage that depends on it; cycle detection remains operation-only |
+
+**Pipeline-splitting across vendors is not a federation.** “Prefill on AMD, decode on NVIDIA” is two ordinary operations with an edge (`prefill → decode`); the IR already expresses it, and a federation operation would hide the two different physics and the KV hand-off Spec 13 prices. A `COLLABORATE` federation exists only where *one* stage’s work is divided.
 
 ## 4. Behaviour
 
-- `compile_workload(workload: WorkloadSpec) -> tuple[PipelineStageIR, ...]` — synthesises the canonical chain for a
-  serving workload (`etl? → preprocess → prefill → decode → postprocess`), wires the sequential edges, and sets
-  `expected_ms=None` with `provenance="modelled"` throughout. **It never invents a latency**; the AC's "preserve
-  latency figures" applies to nodes a caller supplied.
-- `PipelineBuilder` — `.data(...).preprocess(...).prefill(...).decode(...).postprocess(...)` wire sequentially;
-  `.infer(members=[...], arbitration=...)` adds the federation node; `.depends_on(id, [...])` overrides an edge for
-  a branching DAG; `.build()` returns the topological tuple; `.to_workload_spec()` exports a `WorkloadSpec`.
-- Validation, each with a **named** reason: `duplicate_stage_id`, `dangling_edge` (naming both ids),
-  `cycle_detected` (printing `a -> b -> a`), `port_kind_mismatch` (an edge whose payload the downstream stage
-  does not accept; `PortKind.ANY` on either end is the declared escape hatch), `unlabelled_latency`
-  (`expected_ms` with `provenance="unverified"`), `federation_needs_members` (< 2), `federation_share_total`
-  (static split not ≠ 100 ± 0.5), `unknown_federation_target` (a `target_key` not in `TARGETS`).
+| Behaviour | Contract |
+|---|---|
+| `compile_workload(workload: WorkloadSpec) -> tuple[PipelineStageIR, ...]` | Synthesises canonical chain `etl? → preprocess → prefill → decode → postprocess`; wires sequential edges; sets **`expected_ms=None` throughout**; declares synthetic topology provenance; records declaration-site `stack_trace`. It never invents a latency. |
+| `PipelineBuilder` | `.data(...).preprocess(...).prefill(...).decode(...).postprocess(...)` wire sequentially; `.infer(intent=…, members=…, arbitration=…, aggregation=…, derived_ms=…)` adds one `pipeline.infer`; `.depends_on(id, [...])` overrides edges; `.build()` returns topological tuple; `.to_workload_spec()` exports `WorkloadSpec`. |
+| Topological order | `topological_order()` returns a block order where every operand producer precedes its consumer. DAG edges are operand references, not a second region. |
+| Port contract | An operand is legal when producer `output_kind` matches consumer `input_kind`, or either end is `PortKind.ANY`. `PortKind.ANY` is the declared multi-input escape hatch. |
+| Value metadata | Tensor-like results carry `size` / `dtype` / `device`; symbolic dimensions are `SymInt` symbols and must have labelled `range_constraints`. |
+| Lowering | `pipeline` → per-target dialect by progressive conversion. `ConversionTarget` declares legal ops/types/required attrs. Legalization rewrites or fails with a named reason. Target adapters inject targets; `pipeline/` contains no vendor/ISA branch. |
+| ExportedProgram peer | Model-stage operations may carry `source_ref` to a peer `ExportedProgram`. If a conversion target requires a source graph and none is declared, fail `missing_source_graph`. |
+| Dossier | `planner/cmd_plan.py::build_document` emits `pipeline_ir` plus host-vs-accelerator millisecond breakdown. A defective IR refuses emission with the same named error. |
+
+### Named failures
+
+| Reason | Condition | Family |
+|---|---|---|
+| `duplicate_stage_id` | Two operations share an id | `TopologyError` |
+| `dangling_edge` | Operand names a missing producer; message names both ids | `TopologyError` |
+| `cycle_detected` | Cycle exists; message prints full path (`a -> b -> a`) | `TopologyError` |
+| `port_kind_mismatch` | Edge payload not accepted by downstream port | `PortContractError` |
+| `operand_mismatch` | Operand kind/value does not match producer result | `PortContractError` |
+| `missing_provenance` | Mandatory provenance attribute absent | `ProvenanceError` |
+| `unlabelled_latency` | Numeric `expected_ms` with `provenance="unverified"` | `ProvenanceError` |
+| `unlabelled_number` | Numeric attribute lacks a `Provenance` label | `ProvenanceError` |
+| `missing_meta_field` | Guaranteed meta key absent | `ExportAlignmentError` |
+| `meta_attribute_mismatch` | Meta projection diverges from operation attribute | `ExportAlignmentError` |
+| `unknown_symint` | Symbolic dimension absent from `range_constraints` | `ExportAlignmentError` |
+| `invalid_range_constraint` | Bounds malformed or lower > upper | `ExportAlignmentError` |
+| `unverified_range_constraint` | Numeric range bound labelled `unverified` | `ProvenanceError` |
+| `federation_needs_members` | Federation has fewer than two members | `FederationError` |
+| `federation_share_total` | Static split shares not 100 ± 0.5 | `FederationError` |
+| `unknown_federation_target` | Member `target_key` not in `TARGETS` | `FederationError` |
+| `federation_aggregation_mismatch` | Aggregation does not match arbitration policy | `FederationError` |
+| `federation_derived_mismatch` | `derived_ms` / node `expected_ms` not reproducible from members | `FederationError` |
+| `federation_intent_not_infer` | `pipeline.infer` intent is not `prefill` or `decode` | `FederationError` |
+| `illegal_federation_region` | Federation attempted as region/nested graph | `DialectError` |
+| `illegal_stage_for_target` | Operation cannot legalize for conversion target; message names stage, op, target, reason | `LoweringError` |
+| `unsupported_port_kind` | Target dialect does not legalise a required port type | `LoweringError` |
+| `missing_source_graph` | Target requires peer `ExportedProgram` but `source_ref` is absent | `LoweringError` |
 
 ## 5. Acceptance gates
 
-Eight gates. The contract precedes the implementation, so the ladder says `IN PROGRESS`.
+Ten gates. The contract precedes the implementation, so the ladder says `IN PROGRESS`.
 
-| Gate | Threshold | Status |
-|---|---|---|
-| **G-ir-model** | `PipelineStageIR` is frozen, `intent`/`bound`/`provenance` are the published enums, and a numeric `expected_ms` without a provenance raises `unlabelled_latency` rather than defaulting | ⛔ pending |
-| **G-ir-edges** | Duplicate id, dangling edge and cycle each raise with the offending names (`cycle_detected` prints the full path); an edge whose payload the downstream does not accept raises `port_kind_mismatch`; a valid branching DAG returns a topological order where every `upstream_id` precedes its dependent | ⛔ pending |
-| **G-ir-roundtrip** | `model_dump_json()` → `model_validate_json()` yields an identical structure, including the federation, with no type loss (pinned as a golden digest) | ⛔ pending |
-| **G-ir-compile** | `compile_workload` on a shipped example produces the canonical chain with **every** `expected_ms is None` and `provenance="modelled"` — asserted, so nobody later "helpfully" fills in a number | ⛔ pending |
-| **G-ir-federation** | A federation with two members from different vendors resolves; `derived_ms` matches the named aggregation; the node's `provenance` equals `min_trust(*member_provenances)`; a static split whose shares do not sum to 100 raises `federation_share_total` | ⛔ pending |
-| **G-ir-dossier** | The dossier document carries `pipeline_ir` (nodes, edges, port kinds, provenance) plus a stage breakdown of host vs accelerator milliseconds; a dossier built from a defective IR refuses with the same named error | ⛔ pending |
-| **G-ir-vendor-errors** | `pipeline/vendor_errors.py` imports each vendor exception class from the package that defines it (no re-declared names); the dotted paths load in an environment where the package is installed; `PipelineIRError`'s bases are a C3-consistent linearization of the installed vendor classes; `classify()` maps a real vendor failure to a pipeline reason. Exercised on Linux by `tools/probe_ir_vendors_modal.py` (torch 2.10, vllm 0.19.1, triton 3.6 — 16/16 loaded) | ⛔ pending |
-| **G-ir-boundaries** | `pipeline/` contains no vendor branch (`check_no_vendor_branches.py` covers it) and no placement logic — `simulate/partition.py` is unchanged by this ticket | ⛔ pending |
+| Gate | Threshold | Test | Status |
+|---|---|---|---|
+| **G-ir-model** | `PipelineStageIR` is frozen; `intent` / `bound` / `provenance` are published enums; numeric `expected_ms` without a valid provenance raises `unlabelled_latency` / `missing_provenance` rather than defaulting | `tests/pipeline/test_ir_model.py::test_frozen_attrs_and_unlabelled_latency` | ⛔ pending |
+| **G-ir-dialect** | `pipeline` namespace exposes `PortKind` as types and `expected_ms` / `provenance` / `arbitration` as attributes; `pipeline.stage` / `pipeline.infer` have one result and zero regions; federation is an attribute, not a region | `tests/pipeline/test_dialect.py::test_pipeline_namespace_types_attrs_one_result_zero_regions` | ⛔ pending |
+| **G-ir-export** | Guaranteed meta keys exist; `stack_trace` is declaration site; `FakeTensor`-style `size` / `dtype` / `device` and `SymInt` / `range_constraints` are enforced; Pytree leaf/container mapping is enforced; unknown symbols fail | `tests/pipeline/test_export_alignment.py::test_node_meta_fake_tensor_symint_pytree_mapping` | ⛔ pending |
+| **G-ir-edges** | Duplicate id, dangling edge, cycle, and port mismatch each raise with offending names; cycle prints full path; valid branching DAG returns topological order where every operand producer precedes its consumer | `tests/pipeline/test_topology.py::test_duplicate_dangling_cycle_port_mismatch` | ⛔ pending |
+| **G-ir-roundtrip** | `model_dump_json()` → `model_validate_json()` yields identical structure, including dialect attributes, guaranteed meta, federation, and `range_constraints`, pinned as a golden digest | `tests/pipeline/test_roundtrip.py::test_json_digest_lossless` | ⛔ pending |
+| **G-ir-compile** | `compile_workload` on a shipped example produces the canonical chain with **every** `expected_ms is None`; no invented latency; declaration-site meta present | `tests/pipeline/test_compile.py::test_canonical_chain_no_invented_latency` | ⛔ pending |
+| **G-ir-federation** | Two-member federation from different vendors resolves; `derived_ms` matches named aggregation; operation provenance equals `min_trust(*member_provenances)`; static split shares not totalling 100 raise `federation_share_total`; operation remains one result / zero regions | `tests/pipeline/test_federation.py::test_two_vendor_arbitration_aggregation_min_trust` | ⛔ pending |
+| **G-ir-lowering** | Explicit `ConversionTarget` legalizes a supported stage into a target dialect; an unsupported stage fails with a named reason naming stage/op/target; no silent drop; target injection occurs at adapter boundary | `tests/pipeline/test_lowering.py::test_conversion_target_legalization_named_failure` | ⛔ pending |
+| **G-ir-dossier** | Dossier carries `pipeline_ir` (dialect, ops, types, attributes, meta, nodes, edges, port kinds, provenance, `range_constraints`) plus host-vs-accelerator millisecond breakdown; defective IR refuses with the same named error | `tests/planner/test_dossier_pipeline_ir.py::test_dossier_ir_and_breakdown_refuses_defective` | ⛔ pending |
+| **G-ir-boundaries** | `pipeline/` contains no vendor branch and no placement logic; `check_no_vendor_branches.py` covers it; `simulate/partition.py` unchanged; `simulate/` and `planner/` remain vendor-branch-free | `tests/pipeline/test_boundaries.py::test_no_vendor_branch_or_placement` | ⛔ pending |
 
 ## 6. Non-goals
 
-- **Placement.** Which device executes a node is Spec 13's partitioner; this spec only says what the nodes are.
-- **Execution.** The federation is priced, not run: no scheduler, no cross-vendor transport. A `COLLABORATE`
-  federation records that work is split; whether the split is *feasible* is Spec 13's KV/hand-off arithmetic.
-- **Latency discovery.** Every number here is declared and labelled; measurement is Spec 14's.
-- **A second vocabulary.** `intent`, `bound` and `provenance` are reused from Spec 15/13, not re-declared.
+- **Placement.** Which device executes an operation is Spec 13’s partitioner; this spec only says what the operations are.
+- **Execution.** The federation is priced, not run: no scheduler, no cross-vendor transport. A `COLLABORATE` federation records that work is split; whether the split is *feasible* is Spec 13’s KV/hand-off arithmetic.
+- **Latency discovery.** Every number here is declared and labelled; measurement is Spec 14’s.
+- **A second vocabulary.** `intent`, `bound`, and `provenance` are reused from Spec 15/13, not re-declared.
+- **Tensor graph semantics.** Lifted weights, `graph_signature`, tensor operators, and control-flow regions belong to the peer `ExportedProgram` graph dialect, not pipeline topology.
+- **Benchmark matrix.** Runtime/serving/profiling support rows are Spec 02’s.
+- **Vendor exception taxonomy.** Vendor failures are classified at adapter boundaries; `pipeline/` does not import vendor exception classes.
 
 ## 7. Boundary with the neighbours
 
 | Concern | Owner |
 |---|---|
-| Node/edge topology, `PortKind`, declared latency + provenance, federation + arbitration | **this spec** |
+| `pipeline` MLIR dialect; operation/edge topology; `PortKind` types; declared latency + provenance attributes; federation + arbitration; Node-like meta/value alignment; conversion target/legalization seam | **this spec** |
 | Stage vocabulary (`StageIntent` v1) and its artifact | Spec 15 / Spec 13 |
-| Which device runs a node; prefill/decode split; KV hand-off | Spec 13 (`simulate/partition.py`, `runtime/kv_cache.py`) |
+| Which device runs an operation; prefill/decode split; KV hand-off | Spec 13 (`simulate/partition.py`, `runtime/kv_cache.py`) |
 | ETL declaration and its measured rows/s | `dataplane/` |
 | What a stage costs | Spec 13 roofline |
 | What a stage measures on real hardware | Spec 14 |
+| Benchmark matrix: runtimes, serving paths, attention backends, allocation planes, profiling hooks | Spec 02 |
+| Reference graph IR: `ExportedProgram`, `Node`, `FakeTensor`, `SymInt`, Pytree-able types | PyTorch `torch.export` / `torch.compiler`; peer graph dialect |
+| Meta-IR standard: dialects, operations, attributes, types, regions, blocks, conversion, legalization | MLIR; `pipeline` is a dialect under this standard |
+| Vendor/ISA semantics and target-specific legalization patterns | Adapter boundaries; never `simulate/`, `planner/`, or `pipeline/` branches |
