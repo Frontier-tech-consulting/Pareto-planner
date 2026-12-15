@@ -36,11 +36,11 @@ green: the checker owns the gate side, the ticket's acceptance list is the human
 |---|---|---|---|---|---|---|---|
 | 00 | [00-core](00-core/SPEC.md) | cross-cutting | W1 | IMPLEMENTED | 5/5 ✅ | [DECISIONS](00-core/DECISIONS.md) | plan v1 triage — gemini-4-neon, 2026-12-01, 21 findings |
 | 01 | [01-triton-kernel-optimizer](01-triton-kernel-optimizer/SPEC.md) | L0 | W1 | IN PROGRESS | 4 gates | [DECISIONS](01-triton-kernel-optimizer/DECISIONS.md) | gemini-4-hydrogen, 2026-12-02, 18 findings |
-| 02 | [02-zml-llmd-benchmark](02-zml-llmd-benchmark/SPEC.md) | L0–L3 | W1 | IN PROGRESS | 12 gates | [DECISIONS](02-zml-llmd-benchmark/DECISIONS.md) | gemini-4-neon, 2026-12-02, 21 findings (GLM-5.4 waived) |
+| 02 | [02-zml-llmd-benchmark](02-zml-llmd-benchmark/SPEC.md) | L0–L3 | W1 | IN PROGRESS | 12 gates | [DECISIONS](02-zml-llmd-benchmark/DECISIONS.md) | reviews and their dispositions are tabulated in the [DECISIONS](02-zml-llmd-benchmark/DECISIONS.md) log; human sign-off pending |
 | 03 | [03-edge-sdk-layer](03-edge-sdk-layer/SPEC.md) | L4 | W1 | IMPLEMENTED (core) | 15/15 ✅ | [DECISIONS](03-edge-sdk-layer/DECISIONS.md) | gemini-4-neon edge review, 2026-12-02, 21 findings — triage in [00-core/DECISIONS.md](00-core/DECISIONS.md) and [SPEC §8a](03-edge-sdk-layer/SPEC.md) |
 | 13 | [13-runtime-middle-layer](13-runtime-middle-layer/SPEC.md) | L1 | W1 | IN PROGRESS | 16/16 | [DECISIONS](13-runtime-middle-layer/DECISIONS.md) | gemini-4-neon, 2026-12-05, 10 findings (slice S2); gemini-4-hydrogen, 2026-12-06, 11 findings (S2.1 review, triaged); gemini-4-hydrogen, 2026-12-07, 7 findings (S2.3 seam, all fixed) |
 | 14 | [14-e2e-inference-benchmark](14-e2e-inference-benchmark/SPEC.md) | L1–L4 | W1 | IN PROGRESS | 7 gates | [DECISIONS](14-e2e-inference-benchmark/DECISIONS.md) | gemini-4-neon, 2026-12-07 (flex tier) — plan from MLPerf v6.1 / Modular MAX / llm-d / Qualcomm AI Hub methodologies |
-| 15 | [15-l0-isa](15-l0-isa/SPEC.md) | L0 (vocabulary contract) | W1 | IN PROGRESS | 11/11 | [DECISIONS](15-l0-isa/DECISIONS.md) | gemini-4-hydrogen, 2026-12-09 (medium, flex tier), 16 findings — all accepted; the 5 red gates closed (probe coverage, vendor-branch AST scan, totality, adapters-declared-only, review document) |
+| 15 | [15-l0-isa](15-l0-isa/SPEC.md) | L0 (vocabulary contract) | W1 | IN PROGRESS | 11/11 | [DECISIONS](15-l0-isa/DECISIONS.md) | 3 reviews, all findings triaged — see the [review register](15-l0-isa/DECISIONS.md#review-register); human sign-off pending |
 
 Review artifacts under `docs/reviews/` were removed in the v0.1 cleanup, so the `Gating review` column
 names the review (model, date, findings) and the triage itself lives in the linked `DECISIONS.md`.

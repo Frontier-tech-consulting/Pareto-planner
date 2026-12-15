@@ -52,3 +52,14 @@ base, then extend for testing other features"):
 | **02** (base) | `LlmdServingAdapter` + `LaunchSpec`, measurement client, `LocalExecutionPlane`, Metal + one CUDA node, text `{rag, code}` | core schema 0.3 |
 | **02b** | `BazelExecutionPlane`, `zml-native`, attention-backend axis | 02 |
 | **02c** | `SlurmExecutionPlane`, `ClusterInventory`, hetjobs, TP/links, AMD/Intel | 02, 02b |
+
+## Review register
+
+| # | Date | Reviewer | Scope | Findings | Disposition | Human sign-off |
+|---|---|---|---|---|---|---|
+| R1 | 2026-12-02 | `gemini-4-neon` | first full spec review | 21 (GLM-5.4 waived) | triaged above | ☐ |
+| R2 | 2026-12-09 | `gemini-4-neon`, flex, medium | the nine inline `TODO` notes: class, verdict, replacement text, gate | 9 (one per TODO) | applied — every TODO became prose, a task or a stated boundary; two premises refuted (all S1..Sn unbuilt; no HIP shim needed) | ☐ |
+
+**Why a TODO audit is a review, not an edit.** Neo evaluated each note against the verified state of the code
+(`infra/` and `serving/` hold only `__init__.py`; `zml-native` is not registered) and against the specs that now
+own the vocabulary. Two notes asserted things that were false; one asserted a need that should be refused.

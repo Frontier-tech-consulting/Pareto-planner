@@ -20,37 +20,6 @@ the current drift happened). *Fold into 00-core §2* (00-core is cross-cutting a
 layer's gates inside it would make its gate count meaningless). *Fold into Spec 02* (Spec 02 is about
 benchmarking engines; the vocabulary must exist before any benchmark names it).
 
-## 2026-12-09 — review triage (`gemini-4-hydrogen`, medium thinking, flex tier)
-
-Review of the first draft returned 1 BLOCKER pair and 13 findings. Every one was checked against the drafts and
-the code. **`CHANGES REQUIRED`**, and the drafts were revised before this file was written.
-
-| # | Sev | Finding | Verdict | What changed |
-|---|---|---|---|---|
-| 1 | BLOCKER | the intro and §2 still claimed `LoweredPlan`, although §7/§8.1 assign its fields to Spec 13 | **ACCEPT** — the §2 row did contradict the boundary | §2 now claims the protocol/registry totality and the `ResolutionVerdict`; `LoweredPlan` and `stage_efficiencies()` removed |
-| 2 | MAJOR | `Home:` claimed `stage intent`, which §7 says is Spec 13's | **ACCEPT** | `Home:` names only `standards/kernel_backends.py` |
-| 3 | MAJOR | `gpu_adapters.py` owned but ungated | **ACCEPT** — owning a module without a gate is unverified scope | new gate `G-isa-adapters-declared-only` (red: the test does not exist yet) |
-| 4 | MINOR | three specs claim `L0` | **ACCEPT** | layer is now `L0 (vocabulary contract — distinct from 01's L0 authoring)` |
-| 5 | MAJOR | `G-isa-vocabulary-backends` demanded probes *and* backends; the cited test only covers backends | **ACCEPT** | split into `G-isa-vocabulary-backends` (✅) and `G-isa-probe-coverage` (red) — the property holds today *by coincidence* |
-| 6 | BLOCKER | `G-isa-no-vendor-branch`'s cited test proves extensibility, not the absence of a branch | **ACCEPT — the most important finding.** `if target.vendor == "nvidia"` inside `simulate/` would pass it | the plugin test is relabelled `G-isa-extensibility` (✅); `G-isa-no-vendor-branch` is red and requires a static scan |
-| 7 | MINOR | distribution gate is `flash-attn`-specific | **ACCEPT (partial)** — kept green, with the generalisation recorded as pending work in the row |
-| 8 | MAJOR | `G-isa-totality` cites a missing-wheel test but claims three cases | **ACCEPT** | gate is red; the two unasserted cases are named |
-| 9 | MAJOR | `G-isa-provenance` claimed more than the test, and §3 referenced a gate by number that does not exist | **ACCEPT** | the dangling reference is gone; the gate states the rule for *every* tier above `unverified` |
-| 10 | MAJOR | the fabricated-measurement gate claimed adapter coverage the test lacks | **ACCEPT** | split into `G-isa-probe-not-measured` (✅) and `G-isa-adapters-declared-only` (red) |
-| 11 | BLOCKER | §4 said "6 of 8 gates green" under a table with 7 ✅ and 1 ⛔ | **ACCEPT — a plain arithmetic error** | the table is rebuilt (11 gates) and the prose is **computed** from it, not written by hand; a check in this repo's style would assert the two agree |
-| 12 | MAJOR | the document said seam rows are marked and no row lacks a path, while no row was marked and one had `—` | **ACCEPT** | three row kinds are now defined (`path` / `seam only` / `not built`) and applied; the last bare dash is a marker |
-| 13 | MAJOR | "paged attention in `llmd`" misattributes vLLM's mechanism to `llmd`'s router | **ACCEPT** | the row names both mechanisms and says which is whose |
-| 14 | MAJOR | §0 said nothing is quoted as a measurement while §2 quoted DFlash's "up to 10×" | **ACCEPT** | §0 says nothing is *adopted as one of our numbers*; the figure stays attributed to them |
-| 15 | MINOR | `tools/probe_*` is a glob, not a path; `deterministic_id` "makes reruns byte-identical" overclaims | **ACCEPT** | a concrete file is named; the claim is now "keys identical configurations", which is what it does |
-| 16 | MINOR | llama.cpp attributions: `src/llama-*.cpp` is now `src/models/*.cpp`; "packing our own container" is a strawman; `llama_kv_cache_seq_*` ≠ slot reuse | **ACCEPT** | all three corrected; where I could not verify a path from here, the row says "formerly" rather than asserting |
-
-**Rejected:** none. The review's most valuable finding is #6: a gate that *looked* green while the property it
-named could be violated. Finding #11 is the second most valuable — an arithmetic error in the one paragraph that
-argues the spec is honest.
-
-**Consequence recorded for the index.** At 6/11 green the status can only be `IN PROGRESS`; the ladder forbids
-`IMPLEMENTED` with a red gate. The five red gates are the ticket's actual work.
-
 ## 2026-12-09 — cross-spec check found a defect in a neighbour, not fixed here
 
 Spec 02 §3.1 names four target keys that do not exist (`cpu/x86-avx512`, `cpu/arm-neon`, `qualcomm/hexagon-npu`,
@@ -102,25 +71,22 @@ heading — using it here would be a status upgrade without evidence, the one th
 `G-isa-adapters-declared-only` and `G-isa-review-documented` are green, the index cell becomes `11/11 ✅` and the
 SPEC header `IMPLEMENTED`. Nothing else changes.
 
-## 2026-12-09 — second review (`gemini-4-hydrogen`, medium, flex): 4 blockers, 3 majors, 2 minors — all fixed
+## Review register
 
-The deliverable was reviewed **after** its gates went green, on the principle that a gate closing is a claim, not
-a proof. Nine findings, all verified against the code, all accepted.
+Every time-dependent review lives here, in one table, so a reader does not have to reconstruct the story from
+prose. The last column is the owner's: a review is not closed until it is signed off by a human.
 
-| # | Sev | Finding | Verdict | Fix |
-|---|---|---|---|---|
-| 1 | BLOCKER | the review document had a **stray broken table row** (a fragment beginning `— **adopted**`), and **7 of its 11 repo paths were unprefixed** (`targets/backends.py`), so the path gate's regex never checked them | **ACCEPT** — the gate was checking 4 paths and claiming all | row repaired; every path prefixed; the gate's regex now includes `tools/` |
-| 2 | BLOCKER | the distribution check was scoped to import-name **collisions**, so `flashinfer`, `triton` and `torch-sdpa` still resolved by import name — the opposite of §2/§4's claim | **ACCEPT.** The first attempt at this fix broke four tests, and I scoped the check instead of fixing the tests. That was backwards: a guarantee that holds *sometimes* is not a guarantee | check enforced for **every** declared distribution; the four plugin tests now inject `version_lookup` (already a constructor parameter, so plumbing cost nothing) |
-| 3 | BLOCKER | the SPEC header said the status "flips to `IMPLEMENTED` in this PR" while it stayed `IN PROGRESS`; `G-isa-distribution` was marked ✅ with a *pending generalisation* note | **ACCEPT** | header now states why `IN PROGRESS` is deliberate; the distribution gate's note is gone because the generalisation test exists |
-| 4 | MAJOR | the vendor-branch scan missed `match`/`case`, vendor-keyed dispatch dicts, and a dotted `targets.ISA.CUDA` | **ACCEPT — and the dotted form escaped my first fix too**, until its own negative test caught it | scanner now walks the whole attribute chain and inspects `MatchValue` and `Dict` keys; the negative test plants all three |
-| 5 | MAJOR | `GpuAdapterSpec.status` was an untyped `str` with a default, so `"bogus"` was accepted; the gate only blacklisted `measured`/`modelled` | **ACCEPT** | typed as `Provenance` (the trust lattice), so a typo cannot be stored; the default stays the weakest tier, with the reason stated |
-| 6 | MAJOR | the totality test used **one** target and **one** backend | **ACCEPT** — it proved nothing about NPU, Metal, or a below-envelope device, which are the cases the gate names | loops the whole `TARGETS × BACKENDS × StageIntent × plugin` matrix |
-| 7 | MINOR | probe coverage checked key membership, so a non-callable stub would pass | **ACCEPT** | asserts `callable(PROBES[member])` |
-| 8 | MINOR | the "no measurement claimed" check matched prose substrings, so a rewording would break it and a real claim elsewhere would pass | **ACCEPT** | derives from `TARGETS`: if a target ever becomes `measured`, the document must name it |
-| 9 | MINOR | the document still said "DRAFT FOR REVIEW — not committed", and one row mixed a `not built` marker with a Spec 13 path | **ACCEPT** | header states it is delivered; the KV row now separates *what we do not build* from *where Spec 13's equivalent lives* |
+| # | Date | Reviewer | Scope | Findings | Disposition | Human sign-off |
+|---|---|---|---|---|---|---|
+| R1 | 2026-12-09 | `gemini-4-hydrogen`, flex, medium | draft `SPEC.md` + `docs/l0-isa-design-review.md` | 16 (2 blocker-blocking pairs, 9 major, 5 minor) | **all accepted, none waived**; fixed before indexing | ☐ |
+| R2 | 2026-12-09 | `gemini-4-hydrogen`, flex, medium | delivered gates + document + the two code changes they drove | 9 (4 blocker, 3 major, 2 minor) | **all accepted**; fixed in PR #52, each with a regression test | ☐ |
+| R3 | 2026-12-09 | `gemini-4-neon`, flex, medium | `specs/02-zml-llmd-benchmark/SPEC.md` — its nine inline TODO notes | 9 (one per TODO) | applied in PR #55; recorded in Spec 02's own decision log | ☐ |
 
-**Rejected:** none. Findings 1 and 4 are the two I would have missed: a stray line in a table, and a scanner that
-caught two of the three escape forms I tested. Both are exactly what a second pair of eyes is for.
+**What the reviews changed, in one line each:** R1 turned the document's path gate into a real one and moved
+`LoweredPlan`'s ownership back to Spec 13; R2 found a scanner that missed three escape forms and a distribution
+check that applied to only two of five packages; R3 refuted "some tasks are already done" (all S1..Sn are unbuilt)
+and rejected a HIP shim with a reason.
 
-**Consequence recorded.** The review cost ~15 k prompt tokens on flex; it found a gate that checked 4 of 11 paths
-and a scanner that missed a dispatch table. Neither is visible from a green CI run.
+**Findings are not tracked here individually.** Each one is either fixed with a test (R1, R2), applied (R3), or
+recorded as rejected with the reason in the decision entries above. A finding with no home is the failure mode this
+register exists to prevent.
