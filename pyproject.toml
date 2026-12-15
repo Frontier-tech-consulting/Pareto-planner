@@ -133,6 +133,12 @@ ir-vendors = [
     "torch>=2.6",
     "triton>=3.0; sys_platform == 'linux'",
 ]
+# MLIR Python SDK (Spec 16 §3.1): pure-Python MLIR-compatible dialect/op/type framework
+# (xdsl.ir.Dialect, IRDLOperation, TypeAttribute, MLIR Printer/Verifier). Optional so bare
+# installs still work without it; when installed, `pipeline.dialect` exposes real MLIR ops/types.
+mlir = [
+    "xdsl>=0.79,<1",
+]
 
 [project.scripts]
 paretoplanner = "paretoplanner.planner.cli:main"

@@ -6,6 +6,8 @@ Implements Spec 16 (ticket #7).
   :class:`~paretoplanner.pipeline.ir.PortKind`,
   :class:`~paretoplanner.pipeline.ir.FederationSpec` and
   :func:`~paretoplanner.pipeline.ir.topological_order`.
+* :mod:`paretoplanner.pipeline.dialect` — the ``pipeline`` MLIR dialect registry
+  (:data:`~paretoplanner.pipeline.dialect.PIPELINE_DIALECT`, ops, ``!pipeline.*`` types, attributes).
 * :mod:`paretoplanner.pipeline.errors` — the exception hierarchy, one base and a family per failure
   kind, each carrying a named ``reason``.
 * :mod:`paretoplanner.pipeline.vendor_errors` — the real exception classes imported from torch, vLLM
@@ -17,6 +19,21 @@ partitioner, what it costs is Spec 13's roofline, and what it measures is Spec 1
 the topology those three act on.
 """
 
+from paretoplanner.pipeline.dialect import (
+    DIALECT_NAMESPACE,
+    MLIR_SDK_AVAILABLE,
+    PIPELINE_DIALECT,
+    AttrSpec,
+    OpSpec,
+    PipelineDialect,
+    TypeSpec,
+    format_mlir_op,
+    mlir_type,
+    port_kind_for,
+    print_mlir_module,
+    to_mlir_module,
+    verify_operation,
+)
 from paretoplanner.pipeline.errors import (
     DialectError,
     ExportAlignmentError,
@@ -54,15 +71,21 @@ from paretoplanner.pipeline.vendor_errors import (
 )
 
 __all__ = [
+    "DIALECT_NAMESPACE",
+    "MLIR_SDK_AVAILABLE",
+    "PIPELINE_DIALECT",
     "VENDOR_EXCEPTIONS",
     "Arbitration",
-    "FederationError",
-    "FederationMember",
+    "AttrSpec",
     "ConversionTarget",
     "DialectError",
     "ExportAlignmentError",
+    "FederationError",
+    "FederationMember",
     "FederationSpec",
     "LoweringError",
+    "OpSpec",
+    "PipelineDialect",
     "PipelineIRError",
     "PipelineNodeMeta",
     "PipelineOperand",
@@ -73,14 +96,21 @@ __all__ = [
     "ProvenanceError",
     "RangeConstraint",
     "TopologyError",
+    "TypeSpec",
     "VendorException",
     "classify",
+    "format_mlir_op",
     "imported",
     "imported_vendors",
     "load",
+    "mlir_type",
     "owner_of",
+    "port_kind_for",
+    "print_mlir_module",
     "reason_of",
+    "to_mlir_module",
     "topological_order",
     "unavailable",
     "vendor_bases",
+    "verify_operation",
 ]
