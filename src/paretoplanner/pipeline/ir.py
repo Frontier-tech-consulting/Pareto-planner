@@ -49,7 +49,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -379,6 +379,19 @@ class RangeConstraint(BaseModel):
     upper: int | None = None
     provenance: EvidenceStatus
 
+    @model_validator(mode="before")
+    @classmethod
+    def _require_labelled_bounds(cls, data: Any) -> Any:
+        """Fail with ``unlabelled_number`` / ``missing_provenance`` when ``provenance`` is absent."""
+        if isinstance(data, Mapping) and data.get("provenance") is None:
+            has_numeric = data.get("lower") is not None or data.get("upper") is not None
+            reason = "unlabelled_number" if has_numeric else "missing_provenance"
+            raise PydanticCustomError(
+                reason,
+                "range constraint lacks a provenance label",
+            )
+        return data
+
     @model_validator(mode="after")
     def _bounds_must_be_ordered_and_labelled(self) -> RangeConstraint:
         """``lower <= upper`` when bounded, and the bound must not be ``unverified``."""
@@ -482,6 +495,20 @@ class PipelineNodeMeta(BaseModel):
     expected_ms: float | None = None
     source_ref: str | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _require_guaranteed_meta_keys(cls, data: Any) -> Any:
+        """Fail with ``missing_meta_field`` when required guaranteed schema keys are absent."""
+        if isinstance(data, Mapping):
+            for key in ("stack_trace", "provenance"):
+                if data.get(key) is None:
+                    raise PydanticCustomError(
+                        "missing_meta_field",
+                        "PipelineNodeMeta missing guaranteed field {field!r}",
+                        {"field": key},
+                    )
+        return data
+
 
 class FederationMember(BaseModel):
     """One execution domain participating in a federated stage.
@@ -505,6 +532,22 @@ class FederationMember(BaseModel):
     share_pct: float = Field(gt=0.0, le=100.0)
     expected_ms: float | None = Field(default=None, gt=0.0)
     provenance: EvidenceStatus
+
+    @model_validator(mode="before")
+    @classmethod
+    def _require_member_provenance(cls, data: Any) -> Any:
+        """Fail with ``unlabelled_number`` / ``missing_provenance`` when ``provenance`` is absent."""
+        if isinstance(data, Mapping) and data.get("provenance") is None:
+            has_numeric = (
+                data.get("expected_ms") is not None or data.get("share_pct") is not None
+            )
+            reason = "unlabelled_number" if has_numeric else "missing_provenance"
+            raise PydanticCustomError(
+                reason,
+                "federation member {domain_id!r} lacks a provenance label",
+                {"domain_id": str(data.get("domain_id", "<unknown>"))},
+            )
+        return data
     model: str | None = Field(
         default=None,
         description=(
@@ -688,6 +731,18 @@ class ConversionTarget(BaseModel):
     required_attrs: frozenset[str]
     provenance: EvidenceStatus
 
+    @model_validator(mode="before")
+    @classmethod
+    def _require_target_provenance(cls, data: Any) -> Any:
+        """Fail with ``missing_provenance`` when ``provenance`` is absent."""
+        if isinstance(data, Mapping) and data.get("provenance") is None:
+            raise PydanticCustomError(
+                "missing_provenance",
+                "conversion target {dialect!r} lacks mandatory provenance",
+                {"dialect": str(data.get("dialect", "<unknown>"))},
+            )
+        return data
+
     @model_validator(mode="after")
     def _must_be_labelled(self) -> ConversionTarget:
         """A conversion target with no basis is a guess about what a vendor accepts."""
@@ -766,6 +821,30 @@ class PipelineStageIR(BaseModel):
     meta: PipelineNodeMeta
     federation: FederationSpec | None = None
     range_constraints: Mapping[str, RangeConstraint] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _require_provenance_and_meta(cls, data: Any) -> Any:
+        """Fail with named reasons when mandatory ``provenance`` or ``meta`` is absent."""
+        if isinstance(data, Mapping):
+            if data.get("provenance") is None:
+                reason = (
+                    "unlabelled_number"
+                    if data.get("expected_ms") is not None
+                    else "missing_provenance"
+                )
+                raise PydanticCustomError(
+                    reason,
+                    "stage {stage_id!r} lacks mandatory provenance",
+                    {"stage_id": str(data.get("id", "<unknown>"))},
+                )
+            if data.get("meta") is None:
+                raise PydanticCustomError(
+                    "missing_meta_field",
+                    "stage {stage_id!r} lacks guaranteed meta schema",
+                    {"stage_id": str(data.get("id", "<unknown>"))},
+                )
+        return data
 
     @field_validator("range_constraints", mode="after")
     @classmethod

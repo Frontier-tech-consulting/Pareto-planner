@@ -1044,6 +1044,100 @@ def test_a_federated_operation_survives_a_json_round_trip():
     assert PipelineStageIR.model_validate_json(s.model_dump_json()) == s
 
 
+@pytest.mark.unit
+def test_operand_mismatch_is_raised_when_edge_claim_disagrees_with_producer():
+    """Unit check: topological_order raises operand_mismatch when edge kind != producer port_kind."""
+    prefill = stage("prefill", StageIntent.PREFILL, PortKind.TOKEN_IDS, PortKind.KV_CACHE)
+    decode = PipelineStageIR(
+        id="decode",
+        intent=StageIntent.DECODE,
+        bound=StageBound.MEMORY_BANDWIDTH,
+        input_kind=PortKind.ANY,
+        accepted_input_kinds=frozenset({PortKind.KV_CACHE, PortKind.TOKEN_IDS}),
+        output_kind=PortKind.TOKEN_IDS,
+        provenance=E.MODELLED,
+        operands=(PipelineOperand(producer_id="prefill", kind=PortKind.TOKEN_IDS),),
+        result=PipelineValueMeta(port_kind=PortKind.TOKEN_IDS),
+        meta=node_meta(),
+    )
+    with pytest.raises(PortContractError) as exc:
+        topological_order([prefill, decode])
+    assert reason_of(exc.value) == "operand_mismatch"
+
+
+@pytest.mark.unit
+def test_missing_provenance_unlabelled_number_and_missing_meta_field_reasons():
+    """Unit check: omitted provenance or guaranteed meta keys emit named reasons, not 'missing'."""
+    # missing_provenance: unmeasured stage or ConversionTarget lacking provenance
+    fails(
+        lambda: PipelineStageIR.model_validate(
+            {
+                "id": "prep",
+                "intent": StageIntent.PREPROCESS,
+                "bound": StageBound.HOST_THROUGHPUT,
+                "input_kind": PortKind.BYTES,
+                "output_kind": PortKind.TOKEN_IDS,
+                "result": {"port_kind": PortKind.TOKEN_IDS},
+                "meta": {"stack_trace": "unit:prep", "provenance": E.MODELLED},
+            }
+        ),
+        "missing_provenance",
+    )
+    fails(
+        lambda: ConversionTarget.model_validate(
+            {
+                "dialect": "rocm",
+                "legal_ops": frozenset({"pipeline.stage"}),
+                "legal_types": frozenset({PortKind.TOKEN_IDS}),
+                "required_attrs": frozenset({"provenance"}),
+            }
+        ),
+        "missing_provenance",
+    )
+
+    # unlabelled_number: numeric expected_ms / RangeConstraint / FederationMember without provenance
+    fails(
+        lambda: PipelineStageIR.model_validate(
+            {
+                "id": "prefill",
+                "intent": StageIntent.PREFILL,
+                "bound": StageBound.COMPUTE,
+                "input_kind": PortKind.TOKEN_IDS,
+                "output_kind": PortKind.KV_CACHE,
+                "expected_ms": 2.5,
+                "result": {"port_kind": PortKind.KV_CACHE},
+                "meta": {"stack_trace": "unit:prefill", "provenance": E.MODELLED, "expected_ms": 2.5},
+            }
+        ),
+        "unlabelled_number",
+    )
+    fails(lambda: RangeConstraint.model_validate({"lower": 1, "upper": 2048}), "unlabelled_number")
+    fails(
+        lambda: FederationMember.model_validate(
+            {"domain_id": "amd", "target_key": "amd/cdna4-mi355x", "share_pct": 50.0}
+        ),
+        "unlabelled_number",
+    )
+
+    # missing_meta_field: PipelineNodeMeta missing stack_trace or provenance, or stage missing meta
+    fails(lambda: PipelineNodeMeta.model_validate({"provenance": E.MODELLED}), "missing_meta_field")
+    fails(lambda: PipelineNodeMeta.model_validate({"stack_trace": "unit:x"}), "missing_meta_field")
+    fails(
+        lambda: PipelineStageIR.model_validate(
+            {
+                "id": "prep",
+                "intent": StageIntent.PREPROCESS,
+                "bound": StageBound.HOST_THROUGHPUT,
+                "input_kind": PortKind.BYTES,
+                "output_kind": PortKind.TOKEN_IDS,
+                "provenance": E.MODELLED,
+                "result": {"port_kind": PortKind.TOKEN_IDS},
+            }
+        ),
+        "missing_meta_field",
+    )
+
+
 def test_multi_input_port_constraints_survive_json_round_trip_and_topological_order():
     prep = stage("preprocess", StageIntent.PREPROCESS, PortKind.BYTES, PortKind.TOKEN_IDS)
     prefill = stage(
