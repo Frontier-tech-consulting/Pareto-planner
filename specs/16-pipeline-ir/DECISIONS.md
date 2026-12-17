@@ -111,6 +111,40 @@ The reference graph IR and its compiler ecosystem were absent from the library t
 `torch._dynamo.exc` / `torch._inductor.exc` carry the most complete lowering/constraint taxonomy in the
 ecosystem. `UserError`'s `UserErrorType` enum is prior art for a named-reason vocabulary.
 
+## 2026-12-16 — Narrow `PortKind.ANY` with `accepted_input_kinds` (`AnyTypeOf`) and `input_ports` (`PortConstraint`)
+
+**Context.** `PipelineStageIR` previously carried only a scalar `input_kind: PortKind`. A multi-input
+operation such as `decode` (consuming both `!pipeline.kv_cache` from `prefill` and
+`!pipeline.token_ids` from `preprocess`) had to set `input_kind = PortKind.ANY`, which skipped
+downstream operand type-checking altogether and let unrelated types (e.g. `bytes`) pass.
+
+**Cross-framework comparison.**
+- **MLIR ODS (`CommonTypeConstraints.td`, IREE `HALOps.td`)**: separates concrete SSA value types
+  (`!pipeline.*`) from operand `TypeConstraint`s (`AnyTypeOf<[T1, T2]>`, `Optional<T>`,
+  `Variadic<T>`), and requires disambiguation when an op has multiple variable-arity inputs.
+- **ONNX `OpSchema` (`FormalParameter` + `TypeConstraintParam`)**: binds each named input slot to
+  an allowed type set and `Single | Optional | Variadic` arity.
+- **PyTorch (`torch.library.custom_op`)**: rejects untyped `Any` in inferred schemas, requiring
+  explicit `Union` / `Optional` / typed sequences.
+
+**Decision.** Keep `PortKind.ANY` (`!pipeline.any`) in the dialect type enum for backward
+compatibility and external escape hatches, and add two composable, non-wildcard constraints on
+`PipelineStageIR`:
+1. `accepted_input_kinds: frozenset[PortKind] | None` — MLIR `AnyTypeOf<[...]>`, narrowing
+   `input_kind` (especially `ANY`) to an explicit union of concrete `PortKind`s.
+2. `input_ports: tuple[PortConstraint, ...]` (with `PortArity` = `single | optional | variadic` and
+   optional `PipelineOperand.port_name`) — ONNX-style per-slot signature supporting both
+   unambiguous positional binding and explicit `port_name` binding. `PortKind.ANY` is forbidden
+   inside `PortConstraint.allowed_kinds` and `accepted_input_kinds` so a declared constraint can
+   never silently decay back into a blanket wildcard.
+
+**Alternatives rejected.**
+- *Delete `PortKind.ANY` outright*: breaks the 6-type dialect registry (`!pipeline.any`) and
+  existing single-field `PipelineStageIR` callers.
+- *Encode hardware/vendor layouts in `PortKind` (e.g. `mlx_kv` vs `rocm_kv`)*: violates
+  `G-ir-boundaries` (no vendor types in `pipeline/`) and breaks cross-vendor composition; hardware
+  belongs in `targets/` and `FederationMember.target_key`.
+
 ## Review register
 
 | # | Date | Reviewer | Scope | Findings | Disposition | Human sign-off |

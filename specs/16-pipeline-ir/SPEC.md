@@ -114,10 +114,21 @@ class PipelineValueMeta(BaseModel): # frozen; FakeTensor idea
     device: str | None
     port_kind: PortKind
 
+class PortArity(StrEnum):            # ONNX FormalParameterOption / MLIR Optional & Variadic
+    SINGLE = "single"
+    OPTIONAL = "optional"
+    VARIADIC = "variadic"
+
+class PortConstraint(BaseModel):    # frozen; MLIR AnyTypeOf + ONNX FormalParameter slot
+    name: str
+    allowed_kinds: frozenset[PortKind]   # non-empty; PortKind.ANY forbidden inside constraints
+    arity: PortArity = PortArity.SINGLE
+
 class PipelineOperand(BaseModel):   # frozen; typed upstream result
     producer_id: str
     kind: PortKind
-    val: PipelineValueMeta | None
+    port_name: str | None = None    # optional slot name binding to PipelineStageIR.input_ports
+    val: PipelineValueMeta | None = None
 
 class PipelineNodeMeta(BaseModel):  # frozen; guaranteed schema
     stack_trace: str                # declaration site
@@ -146,6 +157,8 @@ class PipelineStageIR(BaseModel):   # frozen; one MLIR operation
     intent: StageIntent
     bound: StageBound
     input_kind: PortKind
+    accepted_input_kinds: frozenset[PortKind] | None = None  # MLIR AnyTypeOf<[...]> union narrowing ANY
+    input_ports: tuple[PortConstraint, ...] = ()             # per-slot signature (positional or named)
     output_kind: PortKind
     expected_ms: float | None       # attribute; None = not recorded
     provenance: Provenance          # attribute; mandatory, never inferred
@@ -199,7 +212,7 @@ The federation is the `pipeline.infer` operation. It is not sugar for `prefill +
 | `compile_workload(workload: WorkloadSpec) -> tuple[PipelineStageIR, ...]` | Synthesises canonical chain `etl? → preprocess → prefill → decode → postprocess`; wires sequential edges; sets **`expected_ms=None` throughout**; declares synthetic topology provenance; records declaration-site `stack_trace`. It never invents a latency. |
 | `PipelineBuilder` | `.data(...).preprocess(...).prefill(...).decode(...).postprocess(...)` wire sequentially; `.infer(intent=…, members=…, arbitration=…, aggregation=…, derived_ms=…)` adds one `pipeline.infer`; `.depends_on(id, [...])` overrides edges; `.build()` returns topological tuple; `.to_workload_spec()` exports `WorkloadSpec`. |
 | Topological order | `topological_order()` returns a block order where every operand producer precedes its consumer. DAG edges are operand references, not a second region. |
-| Port contract | An operand is legal when producer `output_kind` matches consumer `input_kind`, or either end is `PortKind.ANY`. `PortKind.ANY` is the declared multi-input escape hatch. |
+| Port contract | An operand is legal when producer `output_kind` matches consumer `input_kind`, or either end is `PortKind.ANY`. `PortKind.ANY` is the low-level dialect wildcard (`!pipeline.any`); multi-input operations such as `decode` narrow it with `accepted_input_kinds` (MLIR `AnyTypeOf`) or `input_ports` (`PortConstraint` per-slot signatures, positional or named via `port_name`), so unaccepted payloads still fail with `port_kind_mismatch`. |
 | Value metadata | Tensor-like results carry `size` / `dtype` / `device`; symbolic dimensions are `SymInt` symbols and must have labelled `range_constraints`. |
 | Lowering | `pipeline` → per-target dialect by progressive conversion. `ConversionTarget` declares legal ops/types/required attrs. Legalization rewrites or fails with a named reason. Target adapters inject targets; `pipeline/` contains no vendor/ISA branch. |
 | ExportedProgram peer | Model-stage operations may carry `source_ref` to a peer `ExportedProgram`. If a conversion target requires a source graph and none is declared, fail `missing_source_graph`. |

@@ -1,40 +1,47 @@
-"""The typed topology of an end-to-end inference pipeline — Spec 16 (ticket #7).
+"""Typed DAG intermediate representation (IR) for end-to-end inference pipelines.
 
-The planner prices a *stage* and then a *node*, but it held no description of the pipeline those
-stages form. ``WorkloadSpec.stages`` is not that description: its ``kind`` is a **port** kind
-(``serving|runtime|kernel|cluster|edge``), so nothing records that tokenisation precedes prefill, or
-that a bottleneck upstream of the GPU is invisible in the dossier.
+Models a pipeline as an MLIR-framed, ``torch.export``-aligned operation graph (Spec 16):
 
-This module is the contract, and it is expressed as an **MLIR dialect** with **torch.export IR**
-alignment:
+* ``PortKind`` & ``PortConstraint`` — payload types (``!pipeline.*``) and per-slot input contracts.
+* ``PipelineStageIR`` — immutable operation node (``pipeline.stage`` or ``pipeline.infer``) with
+  ``PipelineOperand`` edges, ``PipelineValueMeta`` (``FakeTensor``-style shape/dtype/device),
+  ``RangeConstraint`` (``SymInt`` bounds), and mirrored ``PipelineNodeMeta``.
+* ``FederationSpec`` & ``Arbitration`` — multi-domain routing attached to ``pipeline.infer``.
+* ``port_kind_for_pytree`` & ``topological_order`` — Pytree compatibility and deterministic DAG sort.
 
-* ``PortKind`` is the dialect's **type** set; ``expected_ms``, ``provenance`` and ``arbitration`` are
-  **attributes**; a stage is an **operation** whose operands are its upstream results and whose single
-  result is its output port. See :class:`PipelineStageIR`.
-* ``PipelineStageIR`` mirrors torch.export's ``Node``: an op identity, typed operands and result, and
-  a :class:`PipelineNodeMeta` with a **guaranteed schema**. :class:`PipelineValueMeta` carries the
-  ``FakeTensor`` idea (``size``/``dtype``/``device``); :data:`SymInt` and :class:`RangeConstraint`
-  carry dynamic dimensions.
+Reuses ``StageIntent``, ``StageBound`` (``paretoplanner.standards``), ``EvidenceStatus``
+(``paretoplanner.evidence``), and ``TARGETS`` (``paretoplanner.targets``). Contains no placement,
+costing, or vendor branching; unrecorded latencies stay ``None``.
 
-It says nothing about *placement* (Spec 13, ``simulate/partition.py``), *costing* (Spec 13 roofline),
-*measurement* (Spec 14), or *ETL execution* (``dataplane/``).
+Example:
+    >>> from paretoplanner.evidence import EvidenceStatus
+    >>> from paretoplanner.pipeline.ir import (
+    ...     PipelineNodeMeta, PipelineOperand, PipelineStageIR,
+    ...     PipelineValueMeta, PortConstraint, PortKind, topological_order,
+    ... )
+    >>> from paretoplanner.standards import StageBound, StageIntent
+    >>> meta = PipelineNodeMeta(stack_trace="doc:ex", provenance=EvidenceStatus.MODELLED)
+    >>> prep = PipelineStageIR(
+    ...     id="prep", intent=StageIntent.PREPROCESS, bound=StageBound.HOST_THROUGHPUT,
+    ...     input_kind=PortKind.BYTES, output_kind=PortKind.TOKEN_IDS,
+    ...     provenance=EvidenceStatus.MODELLED,
+    ...     result=PipelineValueMeta(port_kind=PortKind.TOKEN_IDS), meta=meta,
+    ... )
+    >>> dec = PipelineStageIR(
+    ...     id="decode", intent=StageIntent.DECODE, bound=StageBound.MEMORY_BANDWIDTH,
+    ...     input_kind=PortKind.ANY, output_kind=PortKind.TOKEN_IDS,
+    ...     input_ports=(PortConstraint(name="tokens", allowed_kinds=frozenset({PortKind.TOKEN_IDS})),),
+    ...     operands=(PipelineOperand(producer_id="prep", kind=PortKind.TOKEN_IDS, port_name="tokens"),),
+    ...     provenance=EvidenceStatus.MODELLED,
+    ...     result=PipelineValueMeta(port_kind=PortKind.TOKEN_IDS), meta=meta,
+    ... )
+    >>> [s.id for s in topological_order([dec, prep])]
+    ['prep', 'decode']
 
-Vocabulary is borrowed, never re-declared
------------------------------------------
-* **what a node is** — :class:`paretoplanner.standards.StageIntent` v1 (``prefill, decode,
-  preprocess, postprocess, etl``). So *ingest* is ``ETL``, and **``infer`` is not a stage**: it is a
-  :class:`FederationSpec` attached to the ``pipeline.infer`` operation.
-* **which limit dominates** — :class:`paretoplanner.standards.StageBound`.
-* **where a number came from** — :class:`paretoplanner.evidence.EvidenceStatus`.
-
-Only :class:`PortKind` is new, because nothing in the repository names what crosses an edge.
-
-The IR never invents a latency
-------------------------------
-``expected_ms`` is ``None`` when nothing recorded it, and a numeric value requires a provenance
-stronger than ``unverified``. A fabricated millisecond in a dossier is indistinguishable from a
-measurement to the reviewer reading it. (``compile_workload``, which will synthesise a chain with
-``expected_ms=None`` throughout, is a later subtask and is not part of this module yet.)
+See Also:
+    * ``specs/16-pipeline-ir/SPEC.md`` — pipeline IR contract and acceptance gates.
+    * ``paretoplanner.pipeline.dialect`` — MLIR dialect registry and ``xdsl`` lowering.
+    * ``paretoplanner.pipeline.errors`` — named ``PipelineIRError`` exception hierarchy.
 """
 
 from __future__ import annotations
@@ -75,6 +82,8 @@ __all__ = [
     "PipelineOperand",
     "PipelineStageIR",
     "PipelineValueMeta",
+    "PortArity",
+    "PortConstraint",
     "PortKind",
     "PytreeCategory",
     "PytreePortRule",
@@ -87,22 +96,23 @@ __all__ = [
 
 
 class PortKind(StrEnum):
-    """What crosses an edge between two stages — the dialect's type set.
+    """Hardware-agnostic payload types that cross edges between pipeline stages.
 
-    Deliberately coarse: enough to catch a *contract* mismatch (a stage that expects token ids being
-    handed raw bytes), not a dtype-and-shape description, which belongs to :class:`PipelineValueMeta`
-    and the kernel layer (Spec 01).
+    ``PortKind`` forms the MLIR type set (``!pipeline.<kind>``) of the ``pipeline`` dialect.
+    It intentionally captures *what* flows across an edge rather than *which silicon* executes it
+    (hardware targets belong in ``targets.TARGETS`` and ``FederationMember.target_key``) or exact
+    tensor shapes/dtypes (which belong in ``PipelineValueMeta``).
 
     Attributes:
-        BYTES: Raw bytes with no structure understood by the reader — an upload, a parquet row group.
-        TENSOR: A dense numeric array. Device residency is *not* implied.
-        TOKEN_IDS: Integer token indices in a vocabulary.
-        KV_CACHE: Key/value blocks for attention. Named separately because its *movement* is a
-            first-class cost (Spec 13's hand-off arithmetic).
-        STRUCTURED: A decoded, schema-carrying result — JSON, tool-call arguments.
-        ANY: The stage accepts whatever arrives. Declared explicitly rather than left implicit,
-            because a stage that genuinely takes several kinds at once (decode reads the KV cache
-            *and* the new token ids) cannot name a single one without mis-stating the others.
+        BYTES: Raw unparsed bytes (uploads, object storage, parquet row groups).
+        TENSOR: Dense numeric array with no implied device residency.
+        TOKEN_IDS: Integer vocabulary token indices emitted by tokenizers or decode loops.
+        KV_CACHE: Attention key/value blocks, tracked separately because KV movement across
+            devices or WAN links carries first-class hand-off cost (Spec 13).
+        STRUCTURED: Schema-carrying output such as JSON, tool calls, or typed scalars.
+        ANY: Low-level dialect wildcard (``!pipeline.any``). For multi-input operations such as
+            ``decode``, pair ``input_kind=PortKind.ANY`` with ``accepted_input_kinds`` or
+            ``input_ports`` on ``PipelineStageIR`` so invalid payloads are still rejected.
     """
 
     BYTES = "bytes"
@@ -113,26 +123,91 @@ class PortKind(StrEnum):
     ANY = "any"
 
 
+class PortArity(StrEnum):
+    """Cardinality of an operation's input port slot.
+
+    Mirrors ONNX ``FormalParameterOption`` and MLIR ODS ``Optional`` / ``Variadic`` wrappers.
+
+    Attributes:
+        SINGLE: Exactly one incoming operand is required for this slot.
+        OPTIONAL: Zero or one incoming operand may bind to this slot.
+        VARIADIC: Zero or more incoming operands may bind to this slot.
+    """
+
+    SINGLE = "single"
+    OPTIONAL = "optional"
+    VARIADIC = "variadic"
+
+
+class PortConstraint(BaseModel):
+    """Typed signature for a single input port slot on a ``PipelineStageIR`` operation.
+
+    Combines MLIR ODS's ``AnyTypeOf<[...]>`` type union with ONNX's named ``FormalParameter``
+    slot. ``PortKind.ANY`` is rejected inside ``allowed_kinds`` so every declared port slot
+    enforces an explicit set of concrete payload kinds.
+
+    Attributes:
+        name: Unique slot identifier within the operation (for example, ``"kv"`` or
+            ``"tokens"``).
+        allowed_kinds: Non-empty set of concrete ``PortKind`` values accepted by this slot.
+        arity: Expected operand count for this slot (defaults to ``PortArity.SINGLE``).
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str = Field(min_length=1)
+    allowed_kinds: frozenset[PortKind] = Field(min_length=1)
+    arity: PortArity = PortArity.SINGLE
+
+    @model_validator(mode="after")
+    def _reject_wildcard_in_constraint(self) -> PortConstraint:
+        """Disallow ``PortKind.ANY`` inside an explicit slot constraint."""
+        if PortKind.ANY in self.allowed_kinds:
+            raise PydanticCustomError(
+                "port_kind_mismatch",
+                "port slot {name!r} may not include PortKind.ANY in allowed_kinds; "
+                "list concrete PortKind values instead",
+                {"name": self.name},
+            )
+        return self
+
+    def accepts(self, kind: PortKind) -> bool:
+        """Check whether a payload kind satisfies this slot's ``allowed_kinds``.
+
+        Args:
+            kind: Payload kind carried by a candidate ``PipelineOperand``.
+
+        Returns:
+            ``True`` if ``kind`` is present in ``allowed_kinds``, otherwise ``False``.
+        """
+        return kind in self.allowed_kinds
+
+
 class PytreeCategory(StrEnum):
-    """Category of a ``torch.export`` Pytree type in Spec 16 §3.3."""
+    """Classification of a ``torch.export`` Pytree node in Spec 16 §3.3.
+
+    Attributes:
+        LEAF: Atomic Pytree leaf such as ``Tensor``, ``int``, ``str``, or ``Device``.
+        CONTAINER: Aggregate Pytree container such as ``Tuple``, ``List``, ``Dict``,
+            ``NamedTuple``, or ``Dataclass``.
+    """
 
     LEAF = "leaf"
     CONTAINER = "container"
 
 
 class PytreePortRule(BaseModel):
-    """Compatibility rule mapping one ``torch.export`` Pytree type to :class:`PortKind`.
+    """Compatibility rule mapping one ``torch.export`` Pytree type to a ``PortKind``.
 
-    This is a **type compatibility table**, never a payload classifier: ``token_ids`` and
-    ``kv_cache`` are never inferred from dtype, device, or shape — they must be explicitly
-    declared and permitted by :attr:`allowed_refinements`.
+    Acts as a static type-compatibility table rather than a payload classifier: ``token_ids``
+    and ``kv_cache`` are never inferred from tensor shape, dtype, or device, and are admitted
+    only when explicitly declared by the caller and listed in ``allowed_refinements``.
 
     Attributes:
-        pytree_type (str): ``torch.export`` leaf or container type name (e.g., ``"Tensor"``).
-        category (PytreeCategory): Whether the type is a leaf or a container.
-        default_port (PortKind): Default dialect type when no refinement is declared.
-        allowed_refinements (frozenset[PortKind]): Explicit :class:`PortKind` refinements
-            permitted when declared by the caller.
+        pytree_type: ``torch.export`` leaf or container type name (for example, ``"Tensor"``).
+        category: Whether the Pytree type is a leaf or container.
+        default_port: Default ``PortKind`` returned when no refinement is declared.
+        allowed_refinements: Explicit ``PortKind`` refinements permitted for this type.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -197,18 +272,20 @@ def port_kind_for_pytree(
     *,
     declared: PortKind | None = None,
 ) -> PortKind:
-    """Resolve a ``torch.export`` Pytree type to its compatible :class:`PortKind`.
+    """Resolve a ``torch.export`` Pytree type name to its compatible ``PortKind``.
 
     Args:
-        pytree_type (str): Pytree leaf or container type name (key in :data:`PYTREE_PORT_TABLE`).
-        declared (PortKind | None): Optional explicit refinement declared on the stage.
+        pytree_type: Key in ``PYTREE_PORT_TABLE`` (for example, ``"Tensor"``, ``"Tuple"``,
+            or ``"int"``).
+        declared: Optional explicit ``PortKind`` refinement declared on the stage.
 
     Returns:
-        PortKind: ``rule.default_port`` when ``declared is None``, or ``declared`` if compatible.
+        The rule's ``default_port`` when ``declared`` is ``None``, or ``declared`` when it
+        matches the default, ``PortKind.ANY``, or ``rule.allowed_refinements``.
 
     Raises:
-        ExportAlignmentError: With reason ``"port_kind_mismatch"`` if ``pytree_type`` is unknown
-            or ``declared`` is not a permitted refinement for ``pytree_type``.
+        ExportAlignmentError: Raised with reason ``"port_kind_mismatch"`` if ``pytree_type``
+            is unknown or ``declared`` is not permitted by the compatibility table.
     """
     rule = PYTREE_PORT_TABLE.get(pytree_type)
     if rule is None:
@@ -263,11 +340,10 @@ class Arbitration(StrEnum):
 
     @property
     def expected_aggregation(self) -> Aggregation:
-        """Return the latency aggregation implied by this arbitration policy.
+        """Return the latency aggregation rule implied by this arbitration policy.
 
         Returns:
-            Aggregation: One of ``"max"``, ``"min"``, ``"primary"``, or ``"sum"``, matching
-            :data:`_AGGREGATION_FOR_ARBITRATION`.
+            One of ``"max"``, ``"min"``, ``"primary"``, or ``"sum"``.
         """
         return _AGGREGATION_FOR_ARBITRATION[self]
 
@@ -322,19 +398,18 @@ class RangeConstraint(BaseModel):
 
 
 class PipelineValueMeta(BaseModel):
-    """A value's metadata — the ``FakeTensor`` idea.
+    """Compile-time value metadata for a port, modelled on ``torch.export`` ``FakeTensor``.
 
-    torch.export describes a tensor's compile-time metadata as ``size: List[SymInt]``, ``dtype``,
-    ``device``. The pipeline needs the same for a port, without a tensor library: ``size`` may hold
-    :data:`SymInt` symbols, ``dtype`` and ``device`` are declared strings, and ``port_kind`` is the
-    dialect type.
+    Carries symbolic shape, element dtype, and declared device residency without requiring a
+    tensor runtime to be imported.
 
     Attributes:
-        size: Shape, with symbolic entries for dynamic dimensions; ``None`` when not recorded.
-        dtype: Declared element type (``"fp16"``, ``"int8"``); ``None`` when not recorded.
-        device: Declared residency (``"metal"``, ``"sm8750"``); ``None`` when not recorded. Note this
-            is *declared*, not resolved — placement is Spec 13's.
-        port_kind: The dialect type this value carries.
+        size: Tuple of literal integers or symbolic ``SymInt`` dimension names, or ``None``
+            when shape metadata is not recorded.
+        dtype: Declared element type (for example, ``"fp16"`` or ``"int64"``), or ``None``.
+        device: Declared residency hint (for example, ``"metal"`` or ``"sm8750"``), or
+            ``None``. Device placement decisions belong to Spec 13, not the IR.
+        port_kind: The ``PortKind`` dialect type carried by this value.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -345,10 +420,10 @@ class PipelineValueMeta(BaseModel):
     port_kind: PortKind
 
     def symbols(self) -> frozenset[str]:
-        """Return all symbolic (``str``) dimension names in :attr:`size`.
+        """Collect all symbolic ``SymInt`` dimension names present in ``size``.
 
         Returns:
-            frozenset[str]: Symbolic dimension names (empty if :attr:`size` is ``None`` or static).
+            Frozen set of string dimension symbols (empty when ``size`` is ``None`` or static).
         """
         if self.size is None:
             return frozenset()
@@ -356,22 +431,24 @@ class PipelineValueMeta(BaseModel):
 
 
 class PipelineOperand(BaseModel):
-    """One typed upstream result consumed by an operation.
+    """Directed edge representing one upstream operation result consumed by a stage.
 
-    An operand is an edge: it names the producing operation and carries the value's metadata. Making
-    the edge explicit (rather than a bare id) is what lets a consumer check the payload contract
-    without re-reading the producer.
+    Carrying ``kind`` and optional ``val`` directly on the edge lets a stage validate its
+    port contract locally before whole-graph ordering runs.
 
     Attributes:
-        producer_id: The ``id`` of the operation whose result this is.
-        kind: The payload kind crossing the edge.
-        val: The value's metadata, when known.
+        producer_id: Identifier of the upstream ``PipelineStageIR`` producing this value.
+        kind: ``PortKind`` payload crossing the edge.
+        port_name: Optional target slot name matching a ``PortConstraint`` in the
+            consumer's ``input_ports`` signature.
+        val: Optional ``PipelineValueMeta`` describing the value shape, dtype, and device.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     producer_id: str = Field(min_length=1)
     kind: PortKind
+    port_name: str | None = Field(default=None, min_length=1)
     val: PipelineValueMeta | None = None
 
 
@@ -555,13 +632,14 @@ class FederationSpec(BaseModel):
         return self
 
     def derived_ms_from_members(self) -> float | None:
-        """Compute the operation latency in milliseconds from :attr:`members`.
+        """Compute the aggregated latency in milliseconds from ``members``.
 
-        Applies :attr:`aggregation` (``"max"``, ``"min"``, ``"sum"``, or ``"primary"`` using
-        ``members[0]``). Returns ``None`` if any member has ``expected_ms is None``.
+        Applies ``aggregation`` (``"max"``, ``"min"``, ``"sum"``, or ``"primary"`` using
+        ``members[0]``). If any member's ``expected_ms`` is ``None``, returns ``None`` rather
+        than estimating a missing measurement.
 
         Returns:
-            float | None: Aggregated latency in milliseconds, or ``None`` if incomplete.
+            Aggregated latency in milliseconds, or ``None`` if any member latency is missing.
         """
         values = [member.expected_ms for member in self.members]
         if any(value is None for value in values):
@@ -578,12 +656,11 @@ class FederationSpec(BaseModel):
     def trust(self) -> EvidenceStatus:
         """Return the weakest provenance across all federation members.
 
-        Uses :func:`paretoplanner.evidence.min_trust` so one unmeasured member cannot be masked
-        by measured peers.
+        Uses ``paretoplanner.evidence.min_trust`` so a single unmeasured or vendor-claimed
+        member prevents the federation from being labelled ``measured``.
 
         Returns:
-            EvidenceStatus: Weakest :class:`paretoplanner.evidence.EvidenceStatus` among
-            :attr:`members`.
+            The weakest ``EvidenceStatus`` among ``members``.
         """
         return min_trust(*(member.provenance for member in self.members))
 
@@ -624,27 +701,51 @@ class ConversionTarget(BaseModel):
 
 
 class PipelineStageIR(BaseModel):
-    """One MLIR operation in an inference pipeline's DAG — the analogue of torch.export's ``Node``.
+    """Single immutable operation in an inference pipeline DAG (aligned with ``torch.fx.Node``).
 
-    Frozen and typed so a compiled pipeline can be serialised, digested and compared without anyone
-    being able to mutate it into disagreement with the numbers derived from it.
+    Each ``PipelineStageIR`` represents either a single-domain stage (``"pipeline.stage"``) or
+    a multi-domain federated stage (``"pipeline.infer"``) with **one output port and zero
+    regions**. All fields are frozen on construction so serialized IR, topological order, and
+    provenance-rolled metrics remain consistent.
+
+    Operation lifecycle:
+        1. **Port verification:** Incoming ``operands`` are checked against ``input_ports``
+           (if declared), else ``accepted_input_kinds`` (``AnyTypeOf``), else ``input_kind``.
+           ``result.port_kind`` must match ``output_kind``.
+        2. **Evidence & meta mirroring:** Numeric ``expected_ms`` cannot use ``unverified``
+           provenance, and ``meta.provenance`` / ``meta.expected_ms`` must match the top-level
+           attributes.
+        3. **Symbolic shape bounds:** Every ``SymInt`` string symbol in ``result.size``,
+           ``operands[*].val.size``, or ``meta.val`` must appear in ``range_constraints``.
+        4. **Federation rules:** When ``op == "pipeline.infer"``, ``intent`` must be
+           ``prefill`` or ``decode``, ``arbitration`` and ``federation`` are required, and
+           operation ``provenance`` must equal ``federation.trust()``.
 
     Attributes:
         id: Unique operation identifier within the pipeline.
-        op: ``"pipeline.stage"`` or ``"pipeline.infer"``. The operation has one result and **zero
-            regions** — a federation is attribute data, not a nested graph.
-        intent: The published stage vocabulary (:class:`StageIntent` v1). ``ETL`` covers *ingest*.
-        bound: The limit the operation is up against (:class:`StageBound`).
-        input_kind / output_kind: The declared payload contract on each side.
-        expected_ms: Declared latency, or ``None`` when not recorded. Never ``0.0``.
-        provenance: Where :attr:`expected_ms` came from. Required.
-        arbitration: The federation policy. Required iff ``op == "pipeline.infer"``; forbidden
-            otherwise.
-        operands: Typed upstream results — the incoming edges.
-        result: The single output port's metadata.
-        meta: The guaranteed metadata schema (mirrors the attributes above).
-        federation: Set when several domains serve this one operation.
-        range_constraints: Bounds for every symbolic dimension in the operands/result.
+        op: MLIR operation name (``"pipeline.stage"`` or ``"pipeline.infer"``).
+        intent: Published stage role from ``StageIntent`` (``etl``, ``preprocess``,
+            ``prefill``, ``decode``, ``postprocess``).
+        bound: Dominating roofline limit from ``StageBound``.
+        input_kind: Declared input ``PortKind``. Set to ``PortKind.ANY`` for heterogeneous
+            multi-input operations and narrow via ``accepted_input_kinds`` or ``input_ports``.
+        accepted_input_kinds: Optional unordered set of concrete ``PortKind`` values accepted
+            by this operation (MLIR ``AnyTypeOf<[...]>``). Rejects ``PortKind.ANY``.
+        input_ports: Optional ordered tuple of named ``PortConstraint`` slots defining a
+            per-port input signature. Supports positional wiring (with at most one trailing
+            ``optional``/``variadic`` slot) or explicit ``PipelineOperand.port_name`` wiring.
+        output_kind: Declared ``PortKind`` emitted by ``result``.
+        expected_ms: Declared stage latency in milliseconds, or ``None`` if unrecorded.
+        provenance: Mandatory ``EvidenceStatus`` explaining the source of ``expected_ms``.
+        arbitration: Federation routing policy (required iff ``op == "pipeline.infer"``).
+        operands: Ordered tuple of incoming ``PipelineOperand`` edges.
+        result: Single output port metadata (``PipelineValueMeta``).
+        meta: Guaranteed ``PipelineNodeMeta`` projection mirroring ``provenance`` and
+            ``expected_ms``.
+        federation: Multi-domain ``FederationSpec`` attribute (required iff
+            ``op == "pipeline.infer"``).
+        range_constraints: Read-only mapping from ``SymInt`` symbol name to labelled
+            ``RangeConstraint`` bounds.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -654,6 +755,8 @@ class PipelineStageIR(BaseModel):
     intent: StageIntent
     bound: StageBound
     input_kind: PortKind
+    accepted_input_kinds: frozenset[PortKind] | None = None
+    input_ports: tuple[PortConstraint, ...] = ()
     output_kind: PortKind
     expected_ms: float | None = Field(default=None, gt=0.0)
     provenance: EvidenceStatus
@@ -669,13 +772,13 @@ class PipelineStageIR(BaseModel):
     def _freeze_range_constraints(
         cls, value: Mapping[str, RangeConstraint]
     ) -> Mapping[str, RangeConstraint]:
-        """Freeze ``range_constraints`` in a read-only ``MappingProxyType``.
+        """Wrap ``range_constraints`` in a read-only ``MappingProxyType``.
 
         Args:
-            value (Mapping[str, RangeConstraint]): Validated symbolic dimension bounds.
+            value: Validated mapping of symbolic dimension names to ``RangeConstraint``.
 
         Returns:
-            Mapping[str, RangeConstraint]: Read-only mapping proxy preventing post-init mutation.
+            Read-only mapping proxy preventing post-construction mutation.
         """
         return MappingProxyType(dict(value))
 
@@ -683,26 +786,49 @@ class PipelineStageIR(BaseModel):
     def _serialize_range_constraints(
         self, value: Mapping[str, RangeConstraint]
     ) -> dict[str, RangeConstraint]:
-        """Serialize ``MappingProxyType`` as a plain ``dict`` for lossless JSON round-trips."""
+        """Serialize ``MappingProxyType`` as a plain ``dict`` for lossless JSON round-trips.
+
+        Args:
+            value: Read-only ``range_constraints`` mapping.
+
+        Returns:
+            Plain dictionary copy suitable for Pydantic JSON serialization.
+        """
         return dict(value)
 
     @property
     def upstream_ids(self) -> tuple[str, ...]:
-        """Return producing operation IDs in :attr:`operands` declaration order.
+        """Return upstream producer IDs in ``operands`` declaration order.
 
         Returns:
-            tuple[str, ...]: Upstream operation identifiers forming incoming DAG edges.
+            Tuple of upstream operation identifiers forming incoming DAG edges.
         """
         return tuple(operand.producer_id for operand in self.operands)
 
     @property
-    def effective_ms(self) -> float | None:
-        """Return the latency in milliseconds contributed by this operation.
+    def effective_accepted_input_kinds(self) -> frozenset[PortKind]:
+        """Return the effective set of ``PortKind`` values accepted on input.
 
-        Returns :attr:`FederationSpec.derived_ms` when federated, otherwise :attr:`expected_ms`.
+        Prefers ``input_ports`` when declared, then ``accepted_input_kinds``, and falls back
+        to ``{input_kind}``.
 
         Returns:
-            float | None: Latency in milliseconds, or ``None`` if not recorded.
+            Frozen set of accepted input ``PortKind`` values.
+        """
+        if self.input_ports:
+            return frozenset().union(*(slot.allowed_kinds for slot in self.input_ports))
+        if self.accepted_input_kinds is not None:
+            return self.accepted_input_kinds
+        return frozenset({self.input_kind})
+
+    @property
+    def effective_ms(self) -> float | None:
+        """Return the effective latency in milliseconds for this operation.
+
+        Returns ``federation.derived_ms`` when federated, otherwise ``expected_ms``.
+
+        Returns:
+            Latency in milliseconds, or ``None`` if not recorded.
         """
         if self.federation is not None and self.federation.derived_ms is not None:
             return self.federation.derived_ms
@@ -710,12 +836,12 @@ class PipelineStageIR(BaseModel):
 
     @property
     def effective_provenance(self) -> EvidenceStatus:
-        """Return the weakest provenance across the operation and its :attr:`federation`.
+        """Return the weakest provenance across this stage and its ``federation``.
 
-        Uses :func:`paretoplanner.evidence.min_trust`.
+        Uses ``paretoplanner.evidence.min_trust``.
 
         Returns:
-            EvidenceStatus: Weakest :class:`paretoplanner.evidence.EvidenceStatus`.
+            Weakest ``EvidenceStatus`` across the operation and any federation members.
         """
         if self.federation is None:
             return self.provenance
@@ -736,11 +862,57 @@ class PipelineStageIR(BaseModel):
 
     @model_validator(mode="after")
     def _operand_kinds_must_satisfy_input_kind(self) -> PipelineStageIR:
-        """Every operand's payload must be what the operation declares it accepts.
+        """Verify incoming operands against ``input_ports``, ``accepted_input_kinds``, or ``input_kind``.
 
-        This is the port-contract check: ``input_kind`` is what the operation accepts, ``operand.kind``
-        is what the edge carries. ``ANY`` accepts everything.
+        Precedence mirrors MLIR ODS / ONNX operator schemas:
+        1. ``accepted_input_kinds`` (if given) must be non-empty, exclude ``PortKind.ANY``, and
+           include ``input_kind`` when ``input_kind`` is concrete.
+        2. ``input_ports`` (if non-empty) defines named/positional :class:`PortConstraint` slots
+           and overrides the ``PortKind.ANY`` blanket escape hatch.
+        3. Otherwise, ``accepted_input_kinds`` acts as an ``AnyTypeOf<[...]>`` union check, or
+           ``input_kind`` is checked directly (with bare ``PortKind.ANY`` accepting anything).
         """
+        if self.accepted_input_kinds is not None:
+            if not self.accepted_input_kinds:
+                raise PydanticCustomError(
+                    "port_kind_mismatch",
+                    "stage {stage!r} declared an empty accepted_input_kinds set",
+                    {"stage": self.id},
+                )
+            if PortKind.ANY in self.accepted_input_kinds:
+                raise PydanticCustomError(
+                    "port_kind_mismatch",
+                    "stage {stage!r} may not include PortKind.ANY in accepted_input_kinds",
+                    {"stage": self.id},
+                )
+            if self.input_kind is not PortKind.ANY and self.input_kind not in self.accepted_input_kinds:
+                raise PydanticCustomError(
+                    "port_kind_mismatch",
+                    "stage {stage!r} has input_kind={kind!r} outside accepted_input_kinds",
+                    {"stage": self.id, "kind": self.input_kind.value},
+                )
+
+        if self.input_ports:
+            self._validate_input_ports()
+            return self
+
+        if self.accepted_input_kinds is not None:
+            for operand in self.operands:
+                if operand.kind not in self.accepted_input_kinds:
+                    allowed = ", ".join(sorted(k.value for k in self.accepted_input_kinds))
+                    raise PydanticCustomError(
+                        "port_kind_mismatch",
+                        "operand from {producer!r} carries {kind!r} which is not in "
+                        "{stage!r} accepted_input_kinds ({allowed})",
+                        {
+                            "producer": operand.producer_id,
+                            "kind": operand.kind.value,
+                            "stage": self.id,
+                            "allowed": allowed,
+                        },
+                    )
+            return self
+
         if self.input_kind is PortKind.ANY:
             return self
         for operand in self.operands:
@@ -756,6 +928,158 @@ class PipelineStageIR(BaseModel):
                     },
                 )
         return self
+
+    def _validate_input_ports(self) -> None:
+        """Validate ``input_ports`` consistency and bind every operand to its slot."""
+        by_name: dict[str, PortConstraint] = {}
+        for slot in self.input_ports:
+            if slot.name in by_name:
+                raise PydanticCustomError(
+                    "port_kind_mismatch",
+                    "stage {stage!r} declares duplicate input port name {slot!r}",
+                    {"stage": self.id, "slot": slot.name},
+                )
+            if self.accepted_input_kinds is not None and not slot.allowed_kinds <= self.accepted_input_kinds:
+                raise PydanticCustomError(
+                    "port_kind_mismatch",
+                    "port {slot!r} on {stage!r} allows kinds outside accepted_input_kinds",
+                    {"slot": slot.name, "stage": self.id},
+                )
+            by_name[slot.name] = slot
+
+        union_kinds = frozenset().union(*(slot.allowed_kinds for slot in self.input_ports))
+        if self.input_kind is not PortKind.ANY and self.input_kind not in union_kinds:
+            raise PydanticCustomError(
+                "port_kind_mismatch",
+                "stage {stage!r} has input_kind={kind!r} incompatible with input_ports",
+                {"stage": self.id, "kind": self.input_kind.value},
+            )
+
+        named_flags = [operand.port_name is not None for operand in self.operands]
+        if any(named_flags) and not all(named_flags):
+            raise PydanticCustomError(
+                "port_kind_mismatch",
+                "stage {stage!r} mixes named and positional operands; set port_name on all or none",
+                {"stage": self.id},
+            )
+
+        if self.operands and all(named_flags):
+            counts: dict[str, int] = {slot.name: 0 for slot in self.input_ports}
+            for operand in self.operands:
+                assert operand.port_name is not None
+                slot = by_name.get(operand.port_name)
+                if slot is None:
+                    raise PydanticCustomError(
+                        "port_kind_mismatch",
+                        "operand from {producer!r} targets unknown port {slot!r} on {stage!r}",
+                        {
+                            "producer": operand.producer_id,
+                            "slot": operand.port_name,
+                            "stage": self.id,
+                        },
+                    )
+                if not slot.accepts(operand.kind):
+                    raise PydanticCustomError(
+                        "port_kind_mismatch",
+                        "operand from {producer!r} carries {kind!r} for port {slot!r} on "
+                        "{stage!r}, which accepts {allowed}",
+                        {
+                            "producer": operand.producer_id,
+                            "kind": operand.kind.value,
+                            "slot": slot.name,
+                            "stage": self.id,
+                            "allowed": ", ".join(sorted(k.value for k in slot.allowed_kinds)),
+                        },
+                    )
+                counts[slot.name] += 1
+            for slot in self.input_ports:
+                count = counts[slot.name]
+                if slot.arity is PortArity.SINGLE and count != 1:
+                    raise PydanticCustomError(
+                        "port_kind_mismatch",
+                        "port {slot!r} on {stage!r} requires 1 operand, got {count}",
+                        {"slot": slot.name, "stage": self.id, "count": count},
+                    )
+                if slot.arity is PortArity.OPTIONAL and count > 1:
+                    raise PydanticCustomError(
+                        "port_kind_mismatch",
+                        "optional port {slot!r} on {stage!r} accepts at most 1 operand, got {count}",
+                        {"slot": slot.name, "stage": self.id, "count": count},
+                    )
+            return
+
+        # Positional binding: only unambiguous when at most one non-SINGLE slot is at the tail.
+        non_single_indices = [
+            idx for idx, slot in enumerate(self.input_ports) if slot.arity is not PortArity.SINGLE
+        ]
+        if len(non_single_indices) > 1 or (
+            len(non_single_indices) == 1 and non_single_indices[0] != len(self.input_ports) - 1
+        ):
+            raise PydanticCustomError(
+                "port_kind_mismatch",
+                "stage {stage!r} has non-trailing or multiple optional/variadic ports; "
+                "specify PipelineOperand.port_name",
+                {"stage": self.id},
+            )
+
+        required_slots = [s for s in self.input_ports if s.arity is PortArity.SINGLE]
+        tail_slot = self.input_ports[-1] if non_single_indices else None
+        if len(self.operands) < len(required_slots):
+            missing = required_slots[len(self.operands)].name
+            raise PydanticCustomError(
+                "port_kind_mismatch",
+                "stage {stage!r} missing required operand for port {slot!r}",
+                {"stage": self.id, "slot": missing},
+            )
+        for slot, operand in zip(required_slots, self.operands, strict=False):
+            if not slot.accepts(operand.kind):
+                raise PydanticCustomError(
+                    "port_kind_mismatch",
+                    "operand from {producer!r} carries {kind!r} for port {slot!r} on "
+                    "{stage!r}, which accepts {allowed}",
+                    {
+                        "producer": operand.producer_id,
+                        "kind": operand.kind.value,
+                        "slot": slot.name,
+                        "stage": self.id,
+                        "allowed": ", ".join(sorted(k.value for k in slot.allowed_kinds)),
+                    },
+                )
+
+        remaining = self.operands[len(required_slots) :]
+        if tail_slot is None:
+            if remaining:
+                raise PydanticCustomError(
+                    "port_kind_mismatch",
+                    "stage {stage!r} received {got} operands for {expected} input port(s)",
+                    {
+                        "stage": self.id,
+                        "got": len(self.operands),
+                        "expected": len(self.input_ports),
+                    },
+                )
+            return
+
+        if tail_slot.arity is PortArity.OPTIONAL and len(remaining) > 1:
+            raise PydanticCustomError(
+                "port_kind_mismatch",
+                "optional port {slot!r} on {stage!r} accepts at most 1 operand, got {count}",
+                {"slot": tail_slot.name, "stage": self.id, "count": len(remaining)},
+            )
+        for operand in remaining:
+            if not tail_slot.accepts(operand.kind):
+                raise PydanticCustomError(
+                    "port_kind_mismatch",
+                    "operand from {producer!r} carries {kind!r} for port {slot!r} on "
+                    "{stage!r}, which accepts {allowed}",
+                    {
+                        "producer": operand.producer_id,
+                        "kind": operand.kind.value,
+                        "slot": tail_slot.name,
+                        "stage": self.id,
+                        "allowed": ", ".join(sorted(k.value for k in tail_slot.allowed_kinds)),
+                    },
+                )
 
     @model_validator(mode="after")
     def _no_unlabelled_latency(self) -> PipelineStageIR:
@@ -905,24 +1229,23 @@ class PipelineStageIR(BaseModel):
 
 
 def topological_order(stages: Sequence[PipelineStageIR]) -> tuple[PipelineStageIR, ...]:
-    """Validate DAG edges and port contracts, and return operations in topological order.
+    """Validate pipeline graph invariants and return operations in topological order.
 
-    Performs deterministic Kahn's topological sort (breaking ties alphabetically by ``id``), then
-    verifies each :class:`PipelineOperand` matches its producer's :attr:`PipelineStageIR.result`.
+    Runs deterministic Kahn's topological sort (breaking ties alphabetically by ``id``) so
+    every producer precedes its consumers, then verifies that every ``PipelineOperand.kind``
+    matches its producer's ``result.port_kind``.
 
     Args:
-        stages (Sequence[PipelineStageIR]): Pipeline operations (:class:`PipelineStageIR`) in any
-            order.
+        stages: Unordered sequence of ``PipelineStageIR`` operations forming a pipeline DAG.
 
     Returns:
-        tuple[PipelineStageIR, ...]: Operations ordered so every producer precedes its consumers.
+        Tuple of ``PipelineStageIR`` operations ordered from sources to sinks.
 
     Raises:
-        TopologyError: Raised from :class:`paretoplanner.pipeline.errors.TopologyError` with
-            reason ``"duplicate_stage_id"``, ``"dangling_edge"``, or ``"cycle_detected"``.
-        PortContractError: Raised from :class:`paretoplanner.pipeline.errors.PortContractError`
-            with reason ``"operand_mismatch"`` when an operand's ``kind`` disagrees with its
-            producer's ``result.port_kind``.
+        TopologyError: Raised with reason ``"duplicate_stage_id"``, ``"dangling_edge"``, or
+            ``"cycle_detected"`` (including the full cycle path) when the graph is malformed.
+        PortContractError: Raised with reason ``"operand_mismatch"`` when an edge's declared
+            ``PipelineOperand.kind`` disagrees with the producer's ``result.port_kind``.
     """
     by_id: dict[str, PipelineStageIR] = {}
     for stage in stages:
@@ -975,11 +1298,10 @@ def _find_cycle(remaining: Mapping[str, Iterable[str]]) -> list[str]:
     """Find a concrete cycle path among operations that failed topological ordering.
 
     Args:
-        remaining (Mapping[str, Iterable[str]]): Unscheduled operation IDs mapped to their
-            remaining unsatisfied upstream IDs.
+        remaining: Unscheduled operation IDs mapped to their remaining unsatisfied upstream IDs.
 
     Returns:
-        list[str]: Stage IDs along the cycle in traversal order without repeating the start node.
+        Ordered list of stage IDs forming a single cycle without repeating the starting ID.
     """
     state: dict[str, int] = {}  # 0 = unseen, 1 = on stack, 2 = done
     path: list[str] = []

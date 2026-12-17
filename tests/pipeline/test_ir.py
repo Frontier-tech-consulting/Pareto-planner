@@ -23,6 +23,8 @@ from paretoplanner.pipeline import (
     PipelineOperand,
     PipelineStageIR,
     PipelineValueMeta,
+    PortArity,
+    PortConstraint,
     PortContractError,
     PortKind,
     PytreeCategory,
@@ -453,6 +455,325 @@ def test_the_any_wildcard_accepts_any_operand_kind():
         meta=node_meta(),
     )
     assert s.upstream_ids == ("kv", "tok")
+    assert s.effective_accepted_input_kinds == frozenset({PortKind.ANY})
+
+
+# --- PortConstraint / accepted_input_kinds / input_ports (AnyTypeOf + per-port signature) ------
+
+
+def test_port_constraint_rejects_wildcard_and_empty_sets():
+    fails(
+        lambda: PortConstraint(name="x", allowed_kinds=frozenset({PortKind.ANY})),
+        "port_kind_mismatch",
+    )
+    with pytest.raises(ValidationError):
+        PortConstraint(name="x", allowed_kinds=frozenset())
+
+
+def test_accepted_input_kinds_narrows_any_without_disabling_checks():
+    s = PipelineStageIR(
+        id="decode",
+        intent=StageIntent.DECODE,
+        bound=StageBound.MEMORY_BANDWIDTH,
+        input_kind=PortKind.ANY,
+        accepted_input_kinds=frozenset({PortKind.KV_CACHE, PortKind.TOKEN_IDS}),
+        output_kind=PortKind.TOKEN_IDS,
+        provenance=E.MODELLED,
+        operands=(
+            PipelineOperand(producer_id="kv", kind=PortKind.KV_CACHE),
+            PipelineOperand(producer_id="tok", kind=PortKind.TOKEN_IDS),
+        ),
+        result=PipelineValueMeta(port_kind=PortKind.TOKEN_IDS),
+        meta=node_meta(),
+    )
+    assert s.effective_accepted_input_kinds == frozenset({PortKind.KV_CACHE, PortKind.TOKEN_IDS})
+
+    # Unrelated payloads (like BYTES) are still refused even though input_kind is ANY.
+    fails(
+        lambda: PipelineStageIR(
+            id="decode",
+            intent=StageIntent.DECODE,
+            bound=StageBound.MEMORY_BANDWIDTH,
+            input_kind=PortKind.ANY,
+            accepted_input_kinds=frozenset({PortKind.KV_CACHE, PortKind.TOKEN_IDS}),
+            output_kind=PortKind.TOKEN_IDS,
+            provenance=E.MODELLED,
+            operands=(
+                PipelineOperand(producer_id="kv", kind=PortKind.KV_CACHE),
+                PipelineOperand(producer_id="raw", kind=PortKind.BYTES),
+            ),
+            result=PipelineValueMeta(port_kind=PortKind.TOKEN_IDS),
+            meta=node_meta(),
+        ),
+        "port_kind_mismatch",
+    )
+
+
+def test_accepted_input_kinds_rejects_empty_wildcard_or_contradictory_input_kind():
+    fails(
+        lambda: stage("x", ik=PortKind.ANY, accepted_input_kinds=frozenset()),
+        "port_kind_mismatch",
+    )
+    fails(
+        lambda: stage("x", ik=PortKind.ANY, accepted_input_kinds=frozenset({PortKind.ANY})),
+        "port_kind_mismatch",
+    )
+    fails(
+        lambda: stage("x", ik=PortKind.BYTES, accepted_input_kinds=frozenset({PortKind.TOKEN_IDS})),
+        "port_kind_mismatch",
+    )
+
+
+def test_input_ports_binds_decode_positionally_and_by_name():
+    slots = (
+        PortConstraint(name="kv", allowed_kinds=frozenset({PortKind.KV_CACHE})),
+        PortConstraint(name="tokens", allowed_kinds=frozenset({PortKind.TOKEN_IDS})),
+    )
+    positional = PipelineStageIR(
+        id="decode",
+        intent=StageIntent.DECODE,
+        bound=StageBound.MEMORY_BANDWIDTH,
+        input_kind=PortKind.ANY,
+        input_ports=slots,
+        output_kind=PortKind.TOKEN_IDS,
+        provenance=E.MODELLED,
+        operands=(
+            PipelineOperand(producer_id="prefill", kind=PortKind.KV_CACHE),
+            PipelineOperand(producer_id="prep", kind=PortKind.TOKEN_IDS),
+        ),
+        result=PipelineValueMeta(port_kind=PortKind.TOKEN_IDS),
+        meta=node_meta(),
+    )
+    assert positional.effective_accepted_input_kinds == frozenset(
+        {PortKind.KV_CACHE, PortKind.TOKEN_IDS}
+    )
+
+    # Named operands may arrive in any order as long as each port_name matches its constraint.
+    named = PipelineStageIR(
+        id="decode",
+        intent=StageIntent.DECODE,
+        bound=StageBound.MEMORY_BANDWIDTH,
+        input_kind=PortKind.ANY,
+        input_ports=slots,
+        output_kind=PortKind.TOKEN_IDS,
+        provenance=E.MODELLED,
+        operands=(
+            PipelineOperand(producer_id="prep", kind=PortKind.TOKEN_IDS, port_name="tokens"),
+            PipelineOperand(producer_id="prefill", kind=PortKind.KV_CACHE, port_name="kv"),
+        ),
+        result=PipelineValueMeta(port_kind=PortKind.TOKEN_IDS),
+        meta=node_meta(),
+    )
+    assert named.upstream_ids == ("prep", "prefill")
+
+    # Swapping positional operands fails with port_kind_mismatch.
+    fails(
+        lambda: PipelineStageIR(
+            id="decode",
+            intent=StageIntent.DECODE,
+            bound=StageBound.MEMORY_BANDWIDTH,
+            input_kind=PortKind.ANY,
+            input_ports=slots,
+            output_kind=PortKind.TOKEN_IDS,
+            provenance=E.MODELLED,
+            operands=(
+                PipelineOperand(producer_id="prep", kind=PortKind.TOKEN_IDS),
+                PipelineOperand(producer_id="prefill", kind=PortKind.KV_CACHE),
+            ),
+            result=PipelineValueMeta(port_kind=PortKind.TOKEN_IDS),
+            meta=node_meta(),
+        ),
+        "port_kind_mismatch",
+    )
+
+    # Missing required slot fails, and extra positional operand fails.
+    fails(
+        lambda: PipelineStageIR(
+            id="decode",
+            intent=StageIntent.DECODE,
+            bound=StageBound.MEMORY_BANDWIDTH,
+            input_kind=PortKind.ANY,
+            input_ports=slots,
+            output_kind=PortKind.TOKEN_IDS,
+            provenance=E.MODELLED,
+            operands=(PipelineOperand(producer_id="prefill", kind=PortKind.KV_CACHE),),
+            result=PipelineValueMeta(port_kind=PortKind.TOKEN_IDS),
+            meta=node_meta(),
+        ),
+        "port_kind_mismatch",
+    )
+    fails(
+        lambda: PipelineStageIR(
+            id="decode",
+            intent=StageIntent.DECODE,
+            bound=StageBound.MEMORY_BANDWIDTH,
+            input_kind=PortKind.ANY,
+            input_ports=slots,
+            output_kind=PortKind.TOKEN_IDS,
+            provenance=E.MODELLED,
+            operands=(
+                PipelineOperand(producer_id="prefill", kind=PortKind.KV_CACHE),
+                PipelineOperand(producer_id="prep", kind=PortKind.TOKEN_IDS),
+                PipelineOperand(producer_id="extra", kind=PortKind.TOKEN_IDS),
+            ),
+            result=PipelineValueMeta(port_kind=PortKind.TOKEN_IDS),
+            meta=node_meta(),
+        ),
+        "port_kind_mismatch",
+    )
+
+
+def test_input_ports_optional_variadic_and_error_cases():
+    # Trailing optional / variadic works positionally; multiple variable-arity slots require port_name.
+    variadic_slots = (
+        PortConstraint(name="primary", allowed_kinds=frozenset({PortKind.KV_CACHE})),
+        PortConstraint(
+            name="aux",
+            allowed_kinds=frozenset({PortKind.TOKEN_IDS, PortKind.TENSOR}),
+            arity=PortArity.VARIADIC,
+        ),
+    )
+    s = PipelineStageIR(
+        id="decode",
+        intent=StageIntent.DECODE,
+        bound=StageBound.COMPUTE,
+        input_kind=PortKind.ANY,
+        input_ports=variadic_slots,
+        output_kind=PortKind.TOKEN_IDS,
+        provenance=E.MODELLED,
+        operands=(
+            PipelineOperand(producer_id="kv", kind=PortKind.KV_CACHE),
+            PipelineOperand(producer_id="tok", kind=PortKind.TOKEN_IDS),
+            PipelineOperand(producer_id="vis", kind=PortKind.TENSOR),
+        ),
+        result=PipelineValueMeta(port_kind=PortKind.TOKEN_IDS),
+        meta=node_meta(),
+    )
+    assert len(s.operands) == 3
+
+    # Optional slot rejects >1 operand.
+    opt_slots = (
+        PortConstraint(
+            name="opt",
+            allowed_kinds=frozenset({PortKind.TOKEN_IDS}),
+            arity=PortArity.OPTIONAL,
+        ),
+    )
+    fails(
+        lambda: PipelineStageIR(
+            id="x",
+            intent=StageIntent.PREFILL,
+            bound=StageBound.COMPUTE,
+            input_kind=PortKind.TOKEN_IDS,
+            input_ports=opt_slots,
+            output_kind=PortKind.KV_CACHE,
+            provenance=E.MODELLED,
+            operands=(
+                PipelineOperand(producer_id="a", kind=PortKind.TOKEN_IDS),
+                PipelineOperand(producer_id="b", kind=PortKind.TOKEN_IDS),
+            ),
+            result=PipelineValueMeta(port_kind=PortKind.KV_CACHE),
+            meta=node_meta(),
+        ),
+        "port_kind_mismatch",
+    )
+
+    # Ambiguous positional multi-optional requires port_name.
+    ambig_slots = (
+        PortConstraint(
+            name="a", allowed_kinds=frozenset({PortKind.TOKEN_IDS}), arity=PortArity.OPTIONAL
+        ),
+        PortConstraint(
+            name="b", allowed_kinds=frozenset({PortKind.KV_CACHE}), arity=PortArity.OPTIONAL
+        ),
+    )
+    fails(
+        lambda: PipelineStageIR(
+            id="x",
+            intent=StageIntent.DECODE,
+            bound=StageBound.COMPUTE,
+            input_kind=PortKind.ANY,
+            input_ports=ambig_slots,
+            output_kind=PortKind.TOKEN_IDS,
+            provenance=E.MODELLED,
+            operands=(PipelineOperand(producer_id="p", kind=PortKind.TOKEN_IDS),),
+            result=PipelineValueMeta(port_kind=PortKind.TOKEN_IDS),
+            meta=node_meta(),
+        ),
+        "port_kind_mismatch",
+    )
+    # Named binding resolves the ambiguity cleanly.
+    resolved = PipelineStageIR(
+        id="x",
+        intent=StageIntent.DECODE,
+        bound=StageBound.COMPUTE,
+        input_kind=PortKind.ANY,
+        input_ports=ambig_slots,
+        output_kind=PortKind.TOKEN_IDS,
+        provenance=E.MODELLED,
+        operands=(PipelineOperand(producer_id="p", kind=PortKind.KV_CACHE, port_name="b"),),
+        result=PipelineValueMeta(port_kind=PortKind.TOKEN_IDS),
+        meta=node_meta(),
+    )
+    assert resolved.operands[0].port_name == "b"
+
+    # Mixed named + positional, unknown port_name, duplicate slot name, and contradictory sets all fail.
+    single_two = (
+        PortConstraint(name="kv", allowed_kinds=frozenset({PortKind.KV_CACHE})),
+        PortConstraint(name="tokens", allowed_kinds=frozenset({PortKind.TOKEN_IDS})),
+    )
+    fails(
+        lambda: PipelineStageIR(
+            id="x",
+            intent=StageIntent.DECODE,
+            bound=StageBound.COMPUTE,
+            input_kind=PortKind.ANY,
+            input_ports=single_two,
+            output_kind=PortKind.TOKEN_IDS,
+            provenance=E.MODELLED,
+            operands=(
+                PipelineOperand(producer_id="a", kind=PortKind.KV_CACHE, port_name="kv"),
+                PipelineOperand(producer_id="b", kind=PortKind.TOKEN_IDS),
+            ),
+            result=PipelineValueMeta(port_kind=PortKind.TOKEN_IDS),
+            meta=node_meta(),
+        ),
+        "port_kind_mismatch",
+    )
+    fails(
+        lambda: PipelineStageIR(
+            id="x",
+            intent=StageIntent.DECODE,
+            bound=StageBound.COMPUTE,
+            input_kind=PortKind.ANY,
+            input_ports=single_two,
+            output_kind=PortKind.TOKEN_IDS,
+            provenance=E.MODELLED,
+            operands=(
+                PipelineOperand(producer_id="a", kind=PortKind.KV_CACHE, port_name="nope"),
+            ),
+            result=PipelineValueMeta(port_kind=PortKind.TOKEN_IDS),
+            meta=node_meta(),
+        ),
+        "port_kind_mismatch",
+    )
+    fails(
+        lambda: PipelineStageIR(
+            id="x",
+            intent=StageIntent.DECODE,
+            bound=StageBound.COMPUTE,
+            input_kind=PortKind.ANY,
+            input_ports=(
+                PortConstraint(name="dup", allowed_kinds=frozenset({PortKind.KV_CACHE})),
+                PortConstraint(name="dup", allowed_kinds=frozenset({PortKind.TOKEN_IDS})),
+            ),
+            output_kind=PortKind.TOKEN_IDS,
+            provenance=E.MODELLED,
+            result=PipelineValueMeta(port_kind=PortKind.TOKEN_IDS),
+            meta=node_meta(),
+        ),
+        "port_kind_mismatch",
+    )
 
 
 def test_a_numeric_latency_with_unverified_provenance_is_refused():
@@ -721,3 +1042,32 @@ def test_unknown_fields_are_refused():
 def test_a_federated_operation_survives_a_json_round_trip():
     s = infer_stage()
     assert PipelineStageIR.model_validate_json(s.model_dump_json()) == s
+
+
+def test_multi_input_port_constraints_survive_json_round_trip_and_topological_order():
+    prep = stage("preprocess", StageIntent.PREPROCESS, PortKind.BYTES, PortKind.TOKEN_IDS)
+    prefill = stage(
+        "prefill", StageIntent.PREFILL, PortKind.TOKEN_IDS, PortKind.KV_CACHE, ups=("preprocess",)
+    )
+    decode = PipelineStageIR(
+        id="decode",
+        intent=StageIntent.DECODE,
+        bound=StageBound.MEMORY_BANDWIDTH,
+        input_kind=PortKind.ANY,
+        accepted_input_kinds=frozenset({PortKind.KV_CACHE, PortKind.TOKEN_IDS}),
+        input_ports=(
+            PortConstraint(name="kv", allowed_kinds=frozenset({PortKind.KV_CACHE})),
+            PortConstraint(name="tokens", allowed_kinds=frozenset({PortKind.TOKEN_IDS})),
+        ),
+        output_kind=PortKind.TOKEN_IDS,
+        provenance=E.MODELLED,
+        operands=(
+            PipelineOperand(producer_id="prefill", kind=PortKind.KV_CACHE, port_name="kv"),
+            PipelineOperand(producer_id="preprocess", kind=PortKind.TOKEN_IDS, port_name="tokens"),
+        ),
+        result=PipelineValueMeta(port_kind=PortKind.TOKEN_IDS),
+        meta=node_meta(),
+    )
+    ordered = topological_order([decode, prefill, prep])
+    assert [op.id for op in ordered] == ["preprocess", "prefill", "decode"]
+    assert PipelineStageIR.model_validate_json(decode.model_dump_json()) == decode
