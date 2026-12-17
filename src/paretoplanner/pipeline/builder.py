@@ -83,10 +83,22 @@ except ImportError:  # pragma: no cover - bare install without [ir-vendors]
         """Unavailable placeholder when ``torch`` is not installed."""
 
 
-# Modular MAX (`libmax` / LLVM) is checked via find_spec and imported lazily inside
+def _has_module(dotted: str) -> bool:
+    """Safely check whether a top-level or nested module is discoverable."""
+    top = dotted.split(".", 1)[0]
+    try:
+        return (
+            importlib.util.find_spec(top) is not None
+            and importlib.util.find_spec(dotted) is not None
+        )
+    except ModuleNotFoundError:
+        return False
+
+
+# Modular MAX (`libmax` / LLVM) is checked via _has_module and imported lazily inside
 # `to_max_graph()` so importing `paretoplanner.pipeline` never loads `libmax` into unrelated
 # processes (e.g., pyarrow/dlt dataplane pipelines on macOS).
-MAX_GRAPH_AVAILABLE: bool = importlib.util.find_spec("max.graph") is not None
+MAX_GRAPH_AVAILABLE: bool = _has_module("max.graph")
 
 
 __all__ = [
