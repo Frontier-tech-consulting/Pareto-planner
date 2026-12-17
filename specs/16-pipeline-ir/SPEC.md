@@ -1,7 +1,7 @@
 # Spec 16 — Pipeline IR: the typed topology of an end-to-end inference pipeline
 
 **Layer:** L1–L2 (topology between data plane and simulator) · **Wave:** W1
-**Status:** IN PROGRESS · 10 gates, all pending — the contract exists before the code, which is the point
+**Status:** IN PROGRESS · 10/10 gates green — awaiting human review on PR #58
 **Home:** `src/paretoplanner/pipeline/` (`ir.py`, `builder.py`, `dialect.py`, `lowering.py`)
 **Ticket:** #7 (S3.1)
 **Neighbours:** Spec 15 (ISA/backend vocabulary), Spec 13 (KV, lowering seam), Spec 02 (benchmark matrix),
@@ -248,20 +248,20 @@ The federation is the `pipeline.infer` operation. It is not sugar for `prefill +
 
 ## 5. Acceptance gates
 
-Ten gates. The contract precedes the implementation, so the ladder says `IN PROGRESS`.
+Ten gates — all 10/10 passing (`IN PROGRESS` pending human sign-off on PR #58).
 
 | Gate | Threshold | Test | Status |
 |---|---|---|---|
-| **G-ir-model** | `PipelineStageIR` is frozen; `intent` / `bound` / `provenance` are published enums; numeric `expected_ms` without a valid provenance raises `unlabelled_latency` / `missing_provenance` rather than defaulting | `tests/pipeline/test_ir_model.py::test_frozen_attrs_and_unlabelled_latency` | ⛔ pending |
-| **G-ir-dialect** | `pipeline` namespace exposes `PortKind` as types and `expected_ms` / `provenance` / `arbitration` as attributes; `pipeline.stage` / `pipeline.infer` have one result and zero regions; federation is an attribute, not a region | `tests/pipeline/test_dialect.py::test_pipeline_namespace_types_attrs_one_result_zero_regions` | ⛔ pending |
-| **G-ir-export** | Guaranteed meta keys exist; `stack_trace` is declaration site; `FakeTensor`-style `size` / `dtype` / `device` and `SymInt` / `range_constraints` are enforced; Pytree leaf/container mapping is enforced; unknown symbols fail | `tests/pipeline/test_export_alignment.py::test_node_meta_fake_tensor_symint_pytree_mapping` | ⛔ pending |
-| **G-ir-edges** | Duplicate id, dangling edge, cycle, and port mismatch each raise with offending names; cycle prints full path; valid branching DAG returns topological order where every operand producer precedes its consumer | `tests/pipeline/test_topology.py::test_duplicate_dangling_cycle_port_mismatch` | ⛔ pending |
-| **G-ir-roundtrip** | `model_dump_json()` → `model_validate_json()` yields identical structure, including dialect attributes, guaranteed meta, federation, and `range_constraints`, pinned as a golden digest | `tests/pipeline/test_roundtrip.py::test_json_digest_lossless` | ⛔ pending |
-| **G-ir-compile** | `compile_workload` on a shipped example produces the canonical chain with **every** `expected_ms is None`; no invented latency; declaration-site meta present | `tests/pipeline/test_compile.py::test_canonical_chain_no_invented_latency` | ⛔ pending |
-| **G-ir-federation** | Two-member federation from different vendors resolves; `derived_ms` matches named aggregation; operation provenance equals `min_trust(*member_provenances)`; static split shares not totalling 100 raise `federation_share_total`; operation remains one result / zero regions | `tests/pipeline/test_federation.py::test_two_vendor_arbitration_aggregation_min_trust` | ⛔ pending |
-| **G-ir-lowering** | Explicit `ConversionTarget` legalizes a supported stage into a target dialect; an unsupported stage fails with a named reason naming stage/op/target; no silent drop; target injection occurs at adapter boundary | `tests/pipeline/test_lowering.py::test_conversion_target_legalization_named_failure` | ⛔ pending |
-| **G-ir-dossier** | Dossier carries `pipeline_ir` (dialect, ops, types, attributes, meta, nodes, edges, port kinds, provenance, `range_constraints`) plus host-vs-accelerator millisecond breakdown; defective IR refuses with the same named error | `tests/planner/test_dossier_pipeline_ir.py::test_dossier_ir_and_breakdown_refuses_defective` | ⛔ pending |
-| **G-ir-boundaries** | `pipeline/` contains no vendor branch and no placement logic; `check_no_vendor_branches.py` covers it; `simulate/partition.py` unchanged; `simulate/` and `planner/` remain vendor-branch-free | `tests/pipeline/test_boundaries.py::test_no_vendor_branch_or_placement` | ⛔ pending |
+| **G-ir-model** | `PipelineStageIR` is frozen; `intent` / `bound` / `provenance` are published enums; numeric `expected_ms` without a valid provenance raises `unlabelled_latency` / `missing_provenance` rather than defaulting | `tests/pipeline/test_ir_model.py::test_frozen_attrs_and_unlabelled_latency` | ✅ |
+| **G-ir-dialect** | `pipeline` namespace exposes `PortKind` as types and `expected_ms` / `provenance` / `arbitration` as attributes; `pipeline.stage` / `pipeline.infer` have one result and zero regions; federation is an attribute, not a region | `tests/pipeline/test_dialect.py::test_pipeline_namespace_types_attrs_one_result_zero_regions` | ✅ |
+| **G-ir-export** | Guaranteed meta keys exist; `stack_trace` is declaration site; `FakeTensor`-style `size` / `dtype` / `device` and `SymInt` / `range_constraints` are enforced; Pytree leaf/container mapping is enforced; unknown symbols fail | `tests/pipeline/test_export_alignment.py::test_node_meta_fake_tensor_symint_pytree_mapping` | ✅ |
+| **G-ir-edges** | Duplicate id, dangling edge, cycle, and port mismatch each raise with offending names; cycle prints full path; valid branching DAG returns topological order where every operand producer precedes its consumer | `tests/pipeline/test_topology.py::test_duplicate_dangling_cycle_port_mismatch` | ✅ |
+| **G-ir-roundtrip** | `model_dump_json()` → `model_validate_json()` yields identical structure, including dialect attributes, guaranteed meta, federation, and `range_constraints`, pinned as a golden digest | `tests/pipeline/test_roundtrip.py::test_json_digest_lossless` | ✅ |
+| **G-ir-compile** | `compile_workload` on a shipped example produces the canonical chain with **every** `expected_ms is None`; no invented latency; declaration-site meta present | `tests/pipeline/test_compile.py::test_canonical_chain_no_invented_latency` | ✅ |
+| **G-ir-federation** | Two-member federation from different vendors resolves; `derived_ms` matches named aggregation; operation provenance equals `min_trust(*member_provenances)`; static split shares not totalling 100 raise `federation_share_total`; operation remains one result / zero regions | `tests/pipeline/test_federation.py::test_two_vendor_arbitration_aggregation_min_trust` | ✅ |
+| **G-ir-lowering** | Explicit `ConversionTarget` legalizes a supported stage into a target dialect; an unsupported stage fails with a named reason naming stage/op/target; no silent drop; target injection occurs at adapter boundary | `tests/pipeline/test_lowering.py::test_conversion_target_legalization_named_failure` | ✅ |
+| **G-ir-dossier** | Dossier carries `pipeline_ir` (dialect, ops, types, attributes, meta, nodes, edges, port kinds, provenance, `range_constraints`) plus host-vs-accelerator millisecond breakdown; defective IR refuses with the same named error | `tests/planner/test_dossier_pipeline_ir.py::test_dossier_ir_and_breakdown_refuses_defective` | ✅ |
+| **G-ir-boundaries** | `pipeline/` contains no vendor branch and no placement logic; `check_no_vendor_branches.py` covers it; `simulate/partition.py` unchanged; `simulate/` and `planner/` remain vendor-branch-free | `tests/pipeline/test_boundaries.py::test_no_vendor_branch_or_placement` | ✅ |
 
 ## 6. Non-goals
 
