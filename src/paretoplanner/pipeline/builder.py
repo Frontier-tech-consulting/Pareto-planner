@@ -682,6 +682,9 @@ class PipelineBuilder(_MlirBuilderBase):
         import max.graph as _mg
 
         ordered = self.build()
+        if not ordered:
+            raise TopologyError("dangling_edge", "pipeline is empty; at least one stage is required")
+
         dtype_map = {
             "fp16": _md.DType.float16,
             "bf16": _md.DType.bfloat16,
@@ -726,10 +729,13 @@ class PipelineBuilder(_MlirBuilderBase):
                 if stage.id in env:
                     continue
                 target_dev = _device_for(stage)
-                val = env[stage.operands[0].producer_id]
-                if val.device != target_dev:
-                    val = _mg.ops.transfer_to(val, target_dev)
-                env[stage.id] = val
+                transferred: list[Any] = []
+                for operand in stage.operands:
+                    val = env[operand.producer_id]
+                    if val.device != target_dev:
+                        val = _mg.ops.transfer_to(val, target_dev)
+                    transferred.append(val)
+                env[stage.id] = transferred[0]
             sinks = tuple(env[s.id] for s in ordered if s.id not in consumed)
             graph.output(sinks[0] if len(sinks) == 1 else sinks)
         return graph

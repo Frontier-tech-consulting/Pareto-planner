@@ -222,3 +222,50 @@ def test_xdsl_module_pass_rewrites_and_verifies_lowered_ops() -> None:
         "rocm_aiter.decode",
         "rocm_aiter.postprocess",
     ]
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not MLIR_SDK_AVAILABLE, reason="optional [mlir] extra (xdsl) not installed")
+def test_xdsl_module_pass_disambiguates_duplicate_intents_by_stage_id() -> None:
+    """Two stages with identical intent receive distinct target_ops matched by stage_id."""
+    class _StageBOnlyLegalizer(StageLegalizer):
+        def supports(self, stage: PipelineStageIR, target: ConversionTarget) -> bool:
+            return stage.id == "prep_b"
+
+        def lower_stage(self, stage: PipelineStageIR, target: ConversionTarget) -> LoweredStage:
+            return LoweredStage(
+                stage_id=stage.id,
+                source_op=stage.op,
+                target_dialect=target.dialect,
+                target_op="rocm_aiter.custom_prep_b",
+                intent=stage.intent,
+                input_kinds=stage.effective_accepted_input_kinds,
+                output_kind=stage.output_kind,
+                expected_ms=stage.effective_ms,
+                provenance=stage.effective_provenance,
+                source_ref=stage.meta.source_ref,
+                attrs_carried=("provenance",),
+                legalizer=type(self).__name__,
+            )
+
+    registry = ConversionRegistry()
+    registry.register("rocm_aiter", StageIntent.PREPROCESS, _StageBOnlyLegalizer())
+    stages = (
+        PipelineBuilder("two-prep")
+        .preprocess("prep_a", input_kind=PortKind.BYTES, output_kind=PortKind.BYTES)
+        .preprocess("prep_b", input_kind=PortKind.BYTES, output_kind=PortKind.TOKEN_IDS)
+        .build()
+    )
+    target = ConversionTarget(
+        dialect="rocm_aiter",
+        legal_ops=frozenset({"pipeline.stage"}),
+        legal_types=_all_port_kinds(),
+        required_attrs=frozenset({"provenance"}),
+        provenance=E.MODELLED,
+    )
+    _, module = PipelineLoweringPass(stages, target, registry=registry).run_on_stages()
+    ops = list(module.body.block.ops)
+    assert [op.attributes["target_op"].data for op in ops] == [
+        "rocm_aiter.preprocess",
+        "rocm_aiter.custom_prep_b",
+    ]

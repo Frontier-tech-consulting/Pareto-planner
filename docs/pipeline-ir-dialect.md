@@ -222,6 +222,61 @@ erDiagram
     TypeSpec ||--|| PortKind : "maps 1:1"
 ```
 
+### Distributed Inference Flow (Dotted Topology & Edge-to-Cloud Example)
+
+In a distributed deployment, solid edges (`-->`) carry typed IR payloads along the DAG while
+dotted edges (`-.->`) show how `pipeline.infer` attributes bind to physical execution domains
+(validated against `targets.TARGETS` and SkyPilot catalog SKUs) without introducing nested
+regions:
+
+```mermaid
+flowchart LR
+    P["preprocess (pipeline.stage)<br/>StageBound.HOST_THROUGHPUT<br/>!pipeline.bytes -> !pipeline.token_ids<br/>0.5 ms (measured)"]
+    PF["prefill (pipeline.infer)<br/>StageBound.COMPUTE<br/>Arbitration.STATIC_SPLIT (max)<br/>!pipeline.token_ids -> !pipeline.kv_cache<br/>derived_ms = 0.402 ms"]
+    DC["decode (pipeline.stage)<br/>StageBound.MEMORY_BANDWIDTH<br/>input_ports: kv + tokens<br/>!pipeline.any -> !pipeline.token_ids<br/>16.88 ms (measured)"]
+    PS["postprocess (pipeline.stage)<br/>StageBound.HOST_THROUGHPUT<br/>!pipeline.token_ids -> !pipeline.structured<br/>0.3 ms (modelled)"]
+
+    P -- "!pipeline.token_ids" --> PF
+    PF -- "!pipeline.kv_cache (port_name=kv)" --> DC
+    P -- "!pipeline.token_ids (port_name=tokens)" --> DC
+    DC -- "!pipeline.token_ids" --> PS
+
+    M1["FederationMember: edge-apple-mlx<br/>target_key = apple/m4-pro<br/>share_pct = 30.0 | expected_ms = 0.402<br/>EvidenceStatus.MEASURED"]
+    M2["FederationMember: cloud-amd-mi355x<br/>target_key = amd/cdna4-mi355x<br/>share_pct = 70.0 | expected_ms = 0.045<br/>EvidenceStatus.VENDOR_CLAIM"]
+
+    PF -. "federation.members[0]" .-> M1
+    PF -. "federation.members[1]" .-> M2
+```
+
+### Graph IR Calculation: From Node Config to GPU-to-Edge Compute Evaluation
+
+When `PipelineDialect` (`PIPELINE_DIALECT`), `topological_order()`, and `build_pipeline_ir_section()`
+evaluate the distributed graph above, each `PipelineStageIR` node drives four deterministic
+calculations:
+
+1. **Port & Dialect Type Resolution (`PortKind`, `PortConstraint`):**
+   - `preprocess` outputs `!pipeline.token_ids`; `prefill` emits `!pipeline.kv_cache`.
+   - `decode` narrows `!pipeline.any` with two explicit slots (`kv: {kv_cache}`,
+     `tokens: {token_ids}`), so both incoming edges are verified by `PipelineStageIR` and
+     `topological_order()`, and `PIPELINE_DIALECT.verify_operation(stage, regions=0)` enforces
+     zero nested regions.
+2. **Distributed Federation Aggregation (`FederationSpec`, `FederationMember`):**
+   - `prefill` aggregates its `FederationMember` latencies via `Arbitration.STATIC_SPLIT` (`max`),
+     producing `derived_ms = max(0.402, 0.045) = 0.402 ms` (`PipelineStageIR.effective_ms`).
+   - `STATIC_SPLIT` validates traffic conservation: `30.0% + 70.0% = 100.0%` (within `100 ± 0.5`).
+3. **Trust Lattice Folding (`EvidenceStatus`, `min_trust`):**
+   - `edge-apple-mlx` is `EvidenceStatus.MEASURED`, while `cloud-amd-mi355x` is
+     `EvidenceStatus.VENDOR_CLAIM`.
+   - `min_trust(MEASURED, VENDOR_CLAIM)` evaluates to `EvidenceStatus.VENDOR_CLAIM` on
+     `prefill`, preventing unmeasured cloud projections from entering the measured frontier.
+4. **Host-vs-Accelerator Breakdown (`StageBound`, `HostVsAcceleratorBreakdown`):**
+   - Stages with `StageBound.HOST_THROUGHPUT` (`preprocess`: `0.5 ms`, `postprocess`: `0.3 ms`)
+     sum to `host_ms = 0.8 ms`.
+   - Stages with `StageBound.COMPUTE` or `StageBound.MEMORY_BANDWIDTH` (`prefill`: `0.402 ms`,
+     `decode`: `16.88 ms`) sum to `accelerator_ms = 17.282 ms` (`total_ms = 18.082 ms`,
+     `host_share_pct = 4.42%`), while any stage with `expected_ms=None` keeps its tier `None`
+     instead of zeroing missing measurements.
+
 ### Types (`!pipeline.*`)
 
 Every type maps 1:1 to `paretoplanner.pipeline.ir.PortKind`:

@@ -146,11 +146,11 @@ class TopologyError(PipelineIRError):
 
 class PortContractError(PipelineIRError):
     """Two adjacent stages disagree about the payload crossing the edge between them.
-    TODO: can you implement this with the interfaces of each GPU configuration that might not be connected
-    with the hosting of the given error.
-    Raised when a stage's ``output_kind`` is not accepted by the downstream stage's ``input_kind``
-    — the pipeline-IR analogue of the ``InvalidArgument`` that vLLM and ONNX Runtime raise when a
-    tensor's type does not match what the consumer expects.
+
+    Raised when a stage's ``output_kind`` (or ``PortConstraint`` slot) is not accepted by the
+    downstream stage's ``input_kind`` / ``input_ports`` — the pipeline-IR analogue of the
+    ``InvalidArgument`` that vLLM and ONNX Runtime raise when a tensor's type does not match what
+    the consumer expects.
     """
 
 

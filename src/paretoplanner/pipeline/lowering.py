@@ -443,9 +443,11 @@ if MLIR_SDK_AVAILABLE:
         ) -> None:
             if "target_dialect" in op.attributes:
                 return
+            id_attr = op.attributes.get("stage_id")
+            sid = id_attr.data if isinstance(id_attr, _XdslStringAttr) else ""
             intent_attr = op.attributes.get("intent")
             intent_val = intent_attr.data if isinstance(intent_attr, _XdslStringAttr) else ""
-            matched = next(
+            matched = self.lowered_by_id.get(sid) or next(
                 (s for s in self.lowered_by_id.values() if s.intent.value == intent_val and s.source_op == "pipeline.stage"),
                 None,
             )
@@ -466,9 +468,11 @@ if MLIR_SDK_AVAILABLE:
         ) -> None:
             if "target_dialect" in op.attributes:
                 return
+            id_attr = op.attributes.get("stage_id")
+            sid = id_attr.data if isinstance(id_attr, _XdslStringAttr) else ""
             intent_attr = op.attributes.get("intent")
             intent_val = intent_attr.data if isinstance(intent_attr, _XdslStringAttr) else ""
-            matched = next(
+            matched = self.lowered_by_id.get(sid) or next(
                 (s for s in self.lowered_by_id.values() if s.intent.value == intent_val and s.source_op == "pipeline.infer"),
                 None,
             )

@@ -183,7 +183,7 @@ class ConversionTarget(BaseModel):  # frozen; injected by target adapter
 
 **Attribute/meta rule.** `expected_ms`, `provenance`, and `arbitration` are operation attributes. `meta.expected_ms` and `meta.provenance` are guaranteed projections of those attributes, not a second source of truth; divergence raises `meta_attribute_mismatch`. `meta.source_ref` must equal `source_ref` when present.
 
-**Errors are a hierarchy.** `pipeline/errors.py` defines `PipelineIRError` (carrying a named `reason`) with families: `TopologyError`, `PortContractError`, `ProvenanceError`, `FederationError`, `DialectError`, `ExportAlignmentError`, `LoweringError`. Vendor exception classification belongs to adapter boundaries; `pipeline/` does not import vendor exception classes or branch on vendor/ISA.
+**Errors are a hierarchy.** `pipeline/errors.py` defines `PipelineIRError` (carrying a named `reason`) with families: `TopologyError`, `PortContractError`, `ProvenanceError`, `FederationError`, `DialectError`, `ExportAlignmentError`, `LoweringError`. Per `DECISIONS.md` (2026-12-09), `PipelineIRError` inherits installed vendor exception classes via `pipeline/vendor_errors.py` for cross-stack `except` interoperability; vendor failure routing (`classify()`) remains at adapter boundaries and `pipeline/` contains no vendor/ISA branches.
 
 ### 3.5 Federation contract
 
@@ -271,7 +271,7 @@ Ten gates — all 10/10 passing (`IN PROGRESS` pending human sign-off on PR #58)
 - **A second vocabulary.** `intent`, `bound`, and `provenance` are reused from Spec 15/13, not re-declared.
 - **Tensor graph semantics.** Lifted weights, `graph_signature`, tensor operators, and control-flow regions belong to the peer `ExportedProgram` graph dialect, not pipeline topology.
 - **Benchmark matrix.** Runtime/serving/profiling support rows are Spec 02’s.
-- **Vendor exception taxonomy.** Vendor failures are classified at adapter boundaries; `pipeline/` does not import vendor exception classes.
+- **Vendor exception routing.** `pipeline/errors.py` inherits installed vendor exception bases via `pipeline/vendor_errors.py` (`DECISIONS.md` 2026-12-09), while vendor failure classification (`classify()`) and vendor/ISA branches remain outside `pipeline/` at adapter boundaries.
 
 ## 7. Boundary with the neighbours
 

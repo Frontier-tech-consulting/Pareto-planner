@@ -132,6 +132,7 @@ if MLIR_SDK_AVAILABLE:
         provenance = attr_def(StringAttr)
         expected_ms = opt_attr_def(FloatAttr)
         source_ref = opt_attr_def(StringAttr)
+        stage_id = opt_attr_def(StringAttr)
 
     @irdl_op_definition
     class PipelineInferOp(IRDLOperation):
@@ -147,6 +148,7 @@ if MLIR_SDK_AVAILABLE:
         federation = attr_def(StringAttr)
         expected_ms = opt_attr_def(FloatAttr)
         source_ref = opt_attr_def(StringAttr)
+        stage_id = opt_attr_def(StringAttr)
 
     #: Map from :class:`PortKind` to its concrete :class:`xdsl.ir.TypeAttribute` subclass.
     MLIR_TYPE_MAP: Mapping[PortKind, type[ParametrizedAttribute]] = MappingProxyType(
@@ -536,6 +538,7 @@ def to_mlir_module(stages: Sequence[PipelineStageIR]) -> Any:
         operand_values = [ssa_results[op.producer_id] for op in stage.operands]
         result_type = MLIR_TYPE_MAP[stage.output_kind]()
         attrs: dict[str, Any] = {
+            "stage_id": StringAttr(stage.id),
             "intent": StringAttr(stage.intent.value),
             "bound": StringAttr(stage.bound.value),
             "provenance": StringAttr(stage.provenance.value),
