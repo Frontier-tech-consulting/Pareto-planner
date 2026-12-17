@@ -250,9 +250,77 @@ flowchart LR
 
 ### Graph IR Calculation: From Node Config to GPU-to-Edge Compute Evaluation
 
-When `PipelineDialect` (`PIPELINE_DIALECT`), `topological_order()`, and `build_pipeline_ir_section()`
-evaluate the distributed graph above, each `PipelineStageIR` node drives four deterministic
-calculations:
+Below is the concrete node configuration for the distributed graph above — connecting
+`PipelineStageIR`, `FederationMember`, `StageBound`, `EvidenceStatus`, and `PIPELINE_DIALECT`
+(`PipelineDialect`) through the intermediate verification and GPU-to-edge compute evaluation steps:
+
+```python
+from paretoplanner.evidence import EvidenceStatus
+from paretoplanner.pipeline import (
+    PIPELINE_DIALECT,
+    Arbitration,
+    FederationMember,
+    PipelineBuilder,
+    PipelineValueMeta,
+    PortKind,
+    RangeConstraint,
+)
+from paretoplanner.planner.cmd_plan import build_pipeline_ir_section
+from paretoplanner.standards import StageBound, StageIntent
+
+# 1. Configure each node with explicit StageBound, PortKind, and EvidenceStatus
+seq_rc = {"seq_len": RangeConstraint(lower=1, upper=4096, provenance=EvidenceStatus.MEASURED)}
+stages = (
+    PipelineBuilder("distributed-edge-cloud")
+    .preprocess(
+        bound=StageBound.HOST_THROUGHPUT,
+        expected_ms=0.5,
+        provenance=EvidenceStatus.MEASURED,
+        result_meta=PipelineValueMeta(
+            size=(1, "seq_len"), dtype="int64", device="cpu", port_kind=PortKind.TOKEN_IDS
+        ),
+        range_constraints=seq_rc,
+    )
+    .infer(
+        id="prefill",
+        intent=StageIntent.PREFILL,
+        bound=StageBound.COMPUTE,
+        arbitration=Arbitration.STATIC_SPLIT,
+        derived_ms=0.402,
+        members=(
+            FederationMember(
+                domain_id="edge-apple-mlx",
+                target_key="apple/m4-pro",
+                share_pct=30.0,
+                expected_ms=0.402,
+                provenance=EvidenceStatus.MEASURED,
+            ),
+            FederationMember(
+                domain_id="cloud-amd-mi355x",
+                target_key="amd/cdna4-mi355x",
+                share_pct=70.0,
+                expected_ms=0.045,
+                provenance=EvidenceStatus.VENDOR_CLAIM,
+            ),
+        ),
+    )
+    .decode(bound=StageBound.MEMORY_BANDWIDTH, expected_ms=16.88, provenance=EvidenceStatus.MEASURED)
+    .postprocess(bound=StageBound.HOST_THROUGHPUT, expected_ms=0.3, provenance=EvidenceStatus.MODELLED)
+    .build()
+)
+
+# 2. Intermediate PipelineDialect verification + GPU-to-edge dossier evaluation
+for op in stages:
+    PIPELINE_DIALECT.verify_operation(op, regions=0)
+
+ir_doc, breakdown = build_pipeline_ir_section(stages)
+# breakdown["host_ms"] == 0.8 (preprocess 0.5 + postprocess 0.3)
+# breakdown["accelerator_ms"] == 17.282 (federated prefill 0.402 + decode 16.88)
+# breakdown["total_ms"] == 18.082 | breakdown["host_share_pct"] == 4.42
+# ir_doc["provenance"]["overall"] == "modelled" (min_trust across MEASURED, VENDOR_CLAIM, MODELLED)
+```
+
+Each `PipelineStageIR` node drives four deterministic intermediate calculations:
 
 1. **Port & Dialect Type Resolution (`PortKind`, `PortConstraint`):**
    - `preprocess` outputs `!pipeline.token_ids`; `prefill` emits `!pipeline.kv_cache`.
@@ -265,10 +333,11 @@ calculations:
      producing `derived_ms = max(0.402, 0.045) = 0.402 ms` (`PipelineStageIR.effective_ms`).
    - `STATIC_SPLIT` validates traffic conservation: `30.0% + 70.0% = 100.0%` (within `100 ± 0.5`).
 3. **Trust Lattice Folding (`EvidenceStatus`, `min_trust`):**
-   - `edge-apple-mlx` is `EvidenceStatus.MEASURED`, while `cloud-amd-mi355x` is
-     `EvidenceStatus.VENDOR_CLAIM`.
-   - `min_trust(MEASURED, VENDOR_CLAIM)` evaluates to `EvidenceStatus.VENDOR_CLAIM` on
-     `prefill`, preventing unmeasured cloud projections from entering the measured frontier.
+   - `edge-apple-mlx` is `EvidenceStatus.MEASURED`, `cloud-amd-mi355x` is
+     `EvidenceStatus.VENDOR_CLAIM`, and `postprocess` is `EvidenceStatus.MODELLED`.
+   - `min_trust(...)` folds `prefill` to `EvidenceStatus.VENDOR_CLAIM` and the overall pipeline
+     to `EvidenceStatus.MODELLED`, preventing unmeasured projections from entering the measured
+     frontier.
 4. **Host-vs-Accelerator Breakdown (`StageBound`, `HostVsAcceleratorBreakdown`):**
    - Stages with `StageBound.HOST_THROUGHPUT` (`preprocess`: `0.5 ms`, `postprocess`: `0.3 ms`)
      sum to `host_ms = 0.8 ms`.
