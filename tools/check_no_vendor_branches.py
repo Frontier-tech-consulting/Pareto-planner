@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Fail if `simulate/` or `planner/` branches on a vendor or an ISA.
+"""Fail if `simulate/`, `planner/`, or `pipeline/` branches on a vendor or an ISA.
 
-Spec 15 gate **G-isa-no-vendor-branch**. The property is architectural: a planning layer must not know that an
-NVIDIA card exists, because the day it does, every new vendor is an edit to the planner instead of a plugin
-registration. A test that merely registers a plugin cannot catch a regression here — it proves *extensibility*,
-which is a different gate — so this is a static scan.
+Spec 15 gate **G-isa-no-vendor-branch** and Spec 16 gate **G-ir-boundaries**. The property is
+architectural: a planning or pipeline IR layer must not know that an NVIDIA card exists, because the day
+it does, every new vendor is an edit to the planner instead of a plugin registration. A test that merely
+registers a plugin cannot catch a regression here — it proves *extensibility*, which is a different gate —
+so this is a static scan.
 
 What counts as a branch (deliberately narrow, so the check is not noisy):
 
@@ -42,7 +43,11 @@ ISA_MEMBERS: frozenset[str] = frozenset(
 )
 
 #: Trees where the rule applies. `targets/` and `standards/` are where vendor knowledge *belongs*.
-GUARDED_TREES: tuple[str, ...] = ("src/paretoplanner/simulate", "src/paretoplanner/planner")
+GUARDED_TREES: tuple[str, ...] = (
+    "src/paretoplanner/simulate",
+    "src/paretoplanner/planner",
+    "src/paretoplanner/pipeline",
+)
 
 #: Files allowed to branch: the CLI may name a vendor when *rendering* a table it did not derive.
 ALLOWED_FILES: frozenset[str] = frozenset()

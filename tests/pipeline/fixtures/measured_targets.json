@@ -1,0 +1,49 @@
+{
+  "_comment": "Measured on real hardware by tools/probe_ir_mlx.py, tools/probe_modal.py (real_llm) and tools/probe_qualcomm.py (real_model). Every number carries the job id or the device it came from, so it is re-derivable rather than asserted. Regenerate with the probes; do not hand-edit.",
+  "measured_at": "2025-12-15",
+  "members": {
+    "apple-m4-metal": {
+      "target_key": "apple/m4-pro",
+      "device": "Apple M4",
+      "runtime": "mlx 0.32.5 (Metal)",
+      "model": "LiquidAI/LFM2-350M",
+      "params_b": 0.354,
+      "prefill_tok_s": 2489.84,
+      "decode_tok_s": 59.24,
+      "prompt_tokens": 423,
+      "provenance": "measured",
+      "notes": "tools/probe_ir_mlx.py; Apple M4 GPU, warm prefill shape"
+    },
+    "nvidia-l4": {
+      "target_key": "nvidia/ada-l4",
+      "device": "NVIDIA L4",
+      "runtime": "torch 2.15.0+cu132",
+      "model": "LiquidAI/LFM2-350M",
+      "params_b": 0.354,
+      "prefill_tok_s": 17623.89,
+      "decode_tok_s": 48.2,
+      "prompt_tokens": 423,
+      "peak_memory_gb": 0.782,
+      "provenance": "measured",
+      "notes": "tools/probe_modal.py real_llm; prefill shape warmed (unwarmed reads ~1150 tok/s)"
+    },
+    "qualcomm-s24-htp": {
+      "target_key": "qualcomm/snapdragon-8gen3-adreno-750",
+      "device": "Samsung Galaxy S24",
+      "runtime": "qnn_dlc on HTP",
+      "model": "HuggingFaceTB/SmolLM2-135M",
+      "params_b": 0.135,
+      "graph_exec_ms": 4.612,
+      "seq_len": 16,
+      "first_load_ms": 5828.101,
+      "warm_load_ms": 278.053,
+      "ops_by_unit": { "npu": 2081 },
+      "total_ops": 2081,
+      "is_pure_npu": true,
+      "compile_job_id": "j57qdm6lp",
+      "profile_job_id": "j5qj2nw4g",
+      "provenance": "measured",
+      "notes": "tools/probe_qualcomm.py real_model; HTP 2081/2081 ops; model differs from the other two (135M vs 350M), so per-token latency is not directly comparable"
+    }
+  }
+}

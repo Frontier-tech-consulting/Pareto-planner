@@ -133,6 +133,24 @@ not Trainium. Complementary, not redundant — the justification for two backend
 
 ---
 
+### 1.5 Interoperable IR: torch.export IR and MLIR
+
+This spec owns the **benchmark matrix**: which runtimes, serving paths, attention backends, allocation planes, and profiling hooks are measured.
+Spec 16 owns the **interoperable pipeline IR**: the MLIR `pipeline` dialect, its operations, types, attributes, guaranteed Node-like metadata, and progressive lowering contract.
+The dependency rows above name libraries the harness may launch; they do not define the dialect.
+
+- PyTorch `torch.export` / `torch.compiler` is the reference graph IR peer for model-stage graphs: `ExportedProgram`, `Node`, `FakeTensor`, `SymInt`, `range_constraints`, and Pytree-able types.
+- MLIR is the meta-IR standard: dialects namespace operations, attributes, and types; conversion targets and legalization define progressive lowering.
+- Spec 16 borrows `StageIntent`, `StageBound`, and `Provenance`; this spec does not re-declare them.
+- Spec 02 does not define `PortKind`, `Arbitration`, pipeline operation names, or federation semantics.
+- Spec 16 does not define benchmark support matrices, serving-path model support, attention-backend axes, or profiler capture hooks.
+- A benchmark row may reference a pipeline IR artifact; the artifact’s dialect contract remains Spec 16’s.
+- A pipeline lowering may target a runtime in this matrix; target semantics stay at adapter boundaries, not in `simulate/` or `planner/`.
+- Neither spec invents latency: declared numbers carry `Provenance`; `expected_ms is None` means “not recorded”.
+- Neither spec re-declares the other’s vocabulary: benchmark rows stay here; dialect ops/types/attrs stay in Spec 16.
+
+---
+
 ## 2. Core design decision: two backends, two measurement boundaries
 
 | Backend key | Entry | Clock covers | Comparable to |
@@ -568,6 +586,8 @@ The dependency table above must therefore distinguish **implemented** from **unb
 | Layer | Library | Role | Wave |
 |---|---|---|---|
 | **L0** | **Triton** | kernels, CUDA+ROCm one source | now (Spec 01) |
+| **L0–L1** | **PyTorch** (`torch.export`, `torch.compiler`, `torch.fx`) | reference graph IR peer for model stages; `FakeTensor` / `SymInt` value metadata | now (Spec 16) |
+| **L1** | **MLIR** | meta-IR dialect / conversion / legalization framework for `pipeline` and per-target dialects | now (Spec 16) |
 | **L0** | **ZML** (Zig/MLIR/OpenXLA/bazel) | AOT cross-ISA backend under test | **this spec** |
 | **L0** | Nsight Compute · `rocprof`/Omniperf · `zml-smi` · `bazel` profile | per-ISA profiling | Spec 01 / here |
 | **L1** | llm-compressor / GPTQ / AWQ | quantisation + calibration | Spec 06 |

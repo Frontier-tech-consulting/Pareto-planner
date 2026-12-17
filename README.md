@@ -86,6 +86,7 @@ uv sync --extra dev --extra edge
 | `probe-cloud` | `requests` | the Fireworks serverless cloud-API probe |
 | `probe-nvidia` / `probe-amd` / `probe-intel` / `probe-apple` / `probe-vulkan` | the matching device SDK | live ISA probes on that platform |
 | `cpu-torch` | `torch` (CPU) | running the reference kernels in tests |
+| `mlir` | `xdsl` | real MLIR dialect (`xdsl.ir.Dialect`, `IRDLOperation`, `TypeAttribute`), verification, and MLIR textual printing |
 
 ---
 
@@ -154,6 +155,7 @@ WorkloadSpec (YAML / DAG) + Environment (Edge | Rack | Hybrid)
 | Package | Contract |
 |---|---|
 | `workload` | `WorkloadSpec`, DAG stages, `ModelArchSpec` (params, layers, heads, kv_bits) |
+| `pipeline` | Typed end-to-end inference DAG IR (`PipelineStageIR`, `PortKind`, `FederationSpec`), MLIR `pipeline` dialect (`xdsl`), `torch.export` alignment — see [Developer Guide](docs/pipeline-ir-dialect.md) and [Spec 16](specs/16-pipeline-ir/SPEC.md) |
 | `targets` | `ISATarget` presets, `RuntimeBackend` matrix, `QuantId`, 7-tier `GpuAdapterSpec` taxonomy |
 | `environments` | `EdgeEnvironment`, `RackEnvironment`, derived IT power, >25 % power-drift guard |
 | `evidence` | `EvidenceRecord`, trust lattice, `RuntimeStack`, L0 importer, append-only JSONL store |
