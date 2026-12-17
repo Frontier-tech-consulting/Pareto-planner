@@ -12,9 +12,10 @@ compiler graph IRs:
 * **PyTorch ``torch.fx``** (``[ir-vendors]`` extra): :class:`PipelineFxGraph` subclasses
   ``torch.fx.Graph`` with guaranteed ``PipelineNodeMeta`` entries via
   :meth:`PipelineBuilder.to_fx_graph`.
-* **Modular MAX** (``[graph-max]`` extra): :class:`PipelineMaxGraph` subclasses
-  ``max.graph.Graph`` using ``TensorType``, ``DeviceRef``, and ``DType`` via
-  :meth:`PipelineBuilder.to_max_graph`.
+* **Modular MAX** (``[graph-max]`` extra): :meth:`PipelineBuilder.to_max_graph` lazily
+  imports ``max.graph`` and emits a real ``max.graph.Graph`` with ``TensorType``,
+  ``DeviceRef``, symbolic ``Dim`` shapes, and ``ops.transfer_to`` across host CPU and GPU
+  boundaries.
 
 On a bare install (``pydantic + pyyaml`` only), all three optional compiler backends report
 ``*_AVAILABLE = False`` while :meth:`PipelineBuilder.build` and
@@ -88,26 +89,11 @@ except ImportError:  # pragma: no cover - bare install without [ir-vendors]
 MAX_GRAPH_AVAILABLE: bool = importlib.util.find_spec("max.graph") is not None
 
 
-class PipelineMaxGraph:
-    """Placeholder base replaced lazily when ``max.graph`` is loaded by ``to_max_graph()``."""
-
-
-def _make_pipeline_max_graph(name: str, input_types: list[Any]) -> Any:
-    """Instantiate a real ``max.graph.Graph`` subclass at call time."""
-    import max.graph as _mg
-
-    class _PipelineMaxGraph(_mg.Graph):
-        """Real ``max.graph.Graph`` subclass emitted by :meth:`PipelineBuilder.to_max_graph`."""
-
-    return _PipelineMaxGraph(name, input_types=input_types)
-
-
 __all__ = [
     "MAX_GRAPH_AVAILABLE",
     "TORCH_FX_AVAILABLE",
     "PipelineBuilder",
     "PipelineFxGraph",
-    "PipelineMaxGraph",
 ]
 
 _DECODE_INPUT_PORTS: tuple[PortConstraint, ...] = (
@@ -673,14 +659,17 @@ class PipelineBuilder(_MlirBuilderBase):
         return graph
 
     def to_max_graph(self) -> Any:
-        """Export the built pipeline into a real ``max.graph.Graph`` subclass.
+        """Export the built pipeline into a real ``max.graph.Graph`` with device transfers.
 
         Maps :class:`PipelineValueMeta` dimensions (literal ints and symbolic ``SymInt`` names)
         and ``StageBound`` residency onto ``max.graph.TensorType``, ``max.dtype.DType``, and
-        ``max.graph.DeviceRef``.
+        ``max.graph.DeviceRef``, emitting ``max.graph.ops.transfer_to`` wherever execution crosses
+        between ``DeviceRef.CPU()`` (``HOST_THROUGHPUT``) and ``DeviceRef.GPU()``
+        (``COMPUTE`` / ``MEMORY_BANDWIDTH``).
 
         Returns:
-            A ``max.graph.Graph`` subclass instance (``_PipelineMaxGraph``).
+            A real ``max.graph.Graph`` instance whose MLIR body captures symbolic shapes and
+            host/accelerator device transfers.
 
         Raises:
             RuntimeError: If ``max`` (``[graph-max]`` extra) is not installed.
@@ -703,12 +692,14 @@ class PipelineBuilder(_MlirBuilderBase):
             "uint8": _md.DType.uint8,
         }
 
-        def _tensor_type_for(stage: PipelineStageIR) -> Any:
-            device = (
+        def _device_for(stage: PipelineStageIR) -> Any:
+            return (
                 _mg.DeviceRef.CPU()
                 if stage.bound is StageBound.HOST_THROUGHPUT
                 else _mg.DeviceRef.GPU()
             )
+
+        def _tensor_type_for(stage: PipelineStageIR) -> Any:
             default_dtype = (
                 _md.DType.int64
                 if stage.output_kind is PortKind.TOKEN_IDS
@@ -716,14 +707,29 @@ class PipelineBuilder(_MlirBuilderBase):
             )
             dtype = dtype_map.get(stage.result.dtype or "", default_dtype)
             shape = list(stage.result.size) if stage.result.size is not None else [1]
-            return _mg.TensorType(dtype, shape=shape, device=device)
+            return _mg.TensorType(dtype, shape=shape, device=_device_for(stage))
 
-        input_types = [_tensor_type_for(s) for s in ordered if not s.operands]
-        if not input_types:
-            input_types = [_tensor_type_for(ordered[0])]
+        roots = [s for s in ordered if not s.operands]
+        if not roots:
+            roots = [ordered[0]]
+        input_types = [_tensor_type_for(s) for s in roots]
 
-        graph = _make_pipeline_max_graph(self.name, input_types)
+        graph = _mg.Graph(self.name, input_types=input_types)
         with graph:
-            outputs = tuple(graph.inputs)
-            graph.output(outputs[0] if len(outputs) == 1 else outputs)
+            env: dict[str, Any] = {
+                root.id: graph.inputs[idx].tensor for idx, root in enumerate(roots)
+            }
+            consumed: set[str] = set()
+            for stage in ordered:
+                for operand in stage.operands:
+                    consumed.add(operand.producer_id)
+                if stage.id in env:
+                    continue
+                target_dev = _device_for(stage)
+                val = env[stage.operands[0].producer_id]
+                if val.device != target_dev:
+                    val = _mg.ops.transfer_to(val, target_dev)
+                env[stage.id] = val
+            sinks = tuple(env[s.id] for s in ordered if s.id not in consumed)
+            graph.output(sinks[0] if len(sinks) == 1 else sinks)
         return graph

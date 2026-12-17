@@ -234,6 +234,9 @@ def test_builder_exports_real_max_graph_with_symbolic_tensor_types() -> None:
         "assert graph.name == 'max-pipe'\n"
         "assert len(graph.inputs) == 1\n"
         "assert graph.inputs[0].type.shape == [mg.Dim(1), mg.Dim('seq_len')]\n"
+        "mlir = str(graph)\n"
+        "assert 'rmo.mo.transfer' in mlir\n"
+        "assert 'gpu' in mlir\n"
     )
     proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr or proc.stdout

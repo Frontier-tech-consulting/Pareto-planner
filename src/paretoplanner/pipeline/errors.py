@@ -81,6 +81,9 @@ REASONS: frozenset[str] = frozenset(
         "illegal_operation",
         "operation_has_regions",
         "unlegalizable_operation",
+        "illegal_stage_for_target",
+        "unsupported_port_kind",
+        "missing_source_graph",
     }
 )
 
