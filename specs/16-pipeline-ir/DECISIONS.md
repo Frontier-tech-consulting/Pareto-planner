@@ -145,6 +145,29 @@ compatibility and external escape hatches, and add two composable, non-wildcard 
   `G-ir-boundaries` (no vendor types in `pipeline/`) and breaks cross-vendor composition; hardware
   belongs in `targets/` and `FederationMember.target_key`.
 
+## 2026-12-16 — `PipelineBuilder` inherits `xdsl.builder.Builder` and exports `torch.fx.Graph` & `max.graph.Graph`
+
+**Context.** `PipelineBuilder` constructs typed `pipeline` IR DAGs across heterogeneous
+execution domains (`apple/m4-pro`, `amd/cdna4-mi355x`, `nvidia/ada-l4`, `qualcomm/*`). Per
+ParetoPlanner's "delegate, never re-implement" principle, the builder should inherit and emit
+real compiler IR objects from installed graph libraries rather than inventing parallel graph
+stubs, while keeping bare installs (`pydantic + pyyaml`) dependency-free.
+
+**SDK & ecosystem verification.**
+- **`xdsl` (`[mlir]` extra, installed):** `PipelineBuilder` inherits `xdsl.builder.Builder` when
+  available (`isinstance(builder, xdsl.builder.Builder)` is `True`), inserting real
+  `PipelineStageOp` / `PipelineInferOp` ops via `to_mlir_module()`.
+- **`torch.fx` (`[ir-vendors]` extra, installed):** `PipelineFxGraph` subclasses `torch.fx.Graph`
+  and populates `Node.meta` with the guaranteed `PipelineNodeMeta` keys, verified by `graph.lint()`.
+- **`max.graph` (`[graph-max]` extra, `max>=26.7,<27`):** `PipelineMaxGraph` subclasses
+  `max.graph.Graph` (`TensorType`, `DeviceRef.CPU()` / `DeviceRef.GPU()`, `max.dtype.DType`) with
+  symbolic `Dim` shapes matching `RangeConstraint`.
+- **HAMi & vLLM/TRT-LLM:** HAMi has no PyPI SDK (Kubernetes scheduler + C `libvgpu`), and `vllm`
+  pins `flashinfer-python==0.5.2` which conflicts with `[kernel-cuda]` (`flashinfer-python>=0.7`).
+  Their disaggregated prefill-decode / heterogeneous GPU-sharing semantics are captured cleanly by
+  `PipelineStageIR`, `PortConstraint` (`kv` + `tokens`), and `FederationSpec` / `Arbitration` without
+  pulling conflicting runtime packages into `pyproject.toml`.
+
 ## Review register
 
 | # | Date | Reviewer | Scope | Findings | Disposition | Human sign-off |

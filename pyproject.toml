@@ -139,6 +139,11 @@ ir-vendors = [
 mlir = [
     "xdsl>=0.79,<1",
 ]
+# Modular MAX Graph SDK (Spec 16 §4, PipelineBuilder.to_max_graph): optional MLIR-backed
+# symbolic tensor graph (`max.graph.Graph`, `TensorType`, `DeviceRef`, `max.dtype.DType`).
+graph-max = [
+    "max>=26.7,<27",
+]
 
 [project.scripts]
 paretoplanner = "paretoplanner.planner.cli:main"

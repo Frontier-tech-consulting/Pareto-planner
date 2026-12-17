@@ -19,6 +19,13 @@ partitioner, what it costs is Spec 13's roofline, and what it measures is Spec 1
 the topology those three act on.
 """
 
+from paretoplanner.pipeline.builder import (
+    MAX_GRAPH_AVAILABLE,
+    TORCH_FX_AVAILABLE,
+    PipelineBuilder,
+    PipelineFxGraph,
+    PipelineMaxGraph,
+)
 from paretoplanner.pipeline.compile import compile_workload
 from paretoplanner.pipeline.dialect import (
     DIALECT_NAMESPACE,
@@ -79,9 +86,11 @@ from paretoplanner.pipeline.vendor_errors import (
 
 __all__ = [
     "DIALECT_NAMESPACE",
+    "MAX_GRAPH_AVAILABLE",
     "MLIR_SDK_AVAILABLE",
     "PIPELINE_DIALECT",
     "PYTREE_PORT_TABLE",
+    "TORCH_FX_AVAILABLE",
     "VENDOR_EXCEPTIONS",
     "Arbitration",
     "AttrSpec",
@@ -93,8 +102,11 @@ __all__ = [
     "FederationSpec",
     "LoweringError",
     "OpSpec",
+    "PipelineBuilder",
     "PipelineDialect",
+    "PipelineFxGraph",
     "PipelineIRError",
+    "PipelineMaxGraph",
     "PipelineNodeMeta",
     "PipelineOperand",
     "PipelineStageIR",
