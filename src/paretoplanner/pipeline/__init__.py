@@ -19,6 +19,7 @@ partitioner, what it costs is Spec 13's roofline, and what it measures is Spec 1
 the topology those three act on.
 """
 
+from paretoplanner.pipeline.compile import compile_workload
 from paretoplanner.pipeline.dialect import (
     DIALECT_NAMESPACE,
     MLIR_SDK_AVAILABLE,
@@ -110,6 +111,7 @@ __all__ = [
     "TypeSpec",
     "VendorException",
     "classify",
+    "compile_workload",
     "format_mlir_op",
     "imported",
     "imported_vendors",
