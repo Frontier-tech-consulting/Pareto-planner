@@ -48,6 +48,7 @@ from paretoplanner.pipeline.errors import (
     vendor_bases,
 )
 from paretoplanner.pipeline.ir import (
+    PYTREE_PORT_TABLE,
     Arbitration,
     ConversionTarget,
     FederationMember,
@@ -57,7 +58,10 @@ from paretoplanner.pipeline.ir import (
     PipelineStageIR,
     PipelineValueMeta,
     PortKind,
+    PytreeCategory,
+    PytreePortRule,
     RangeConstraint,
+    port_kind_for_pytree,
     topological_order,
 )
 from paretoplanner.pipeline.vendor_errors import (
@@ -74,6 +78,7 @@ __all__ = [
     "DIALECT_NAMESPACE",
     "MLIR_SDK_AVAILABLE",
     "PIPELINE_DIALECT",
+    "PYTREE_PORT_TABLE",
     "VENDOR_EXCEPTIONS",
     "Arbitration",
     "AttrSpec",
@@ -94,6 +99,8 @@ __all__ = [
     "PortContractError",
     "PortKind",
     "ProvenanceError",
+    "PytreeCategory",
+    "PytreePortRule",
     "RangeConstraint",
     "TopologyError",
     "TypeSpec",
@@ -106,6 +113,7 @@ __all__ = [
     "mlir_type",
     "owner_of",
     "port_kind_for",
+    "port_kind_for_pytree",
     "print_mlir_module",
     "reason_of",
     "to_mlir_module",

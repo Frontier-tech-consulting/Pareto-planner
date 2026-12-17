@@ -13,8 +13,10 @@ from pydantic import ValidationError
 
 from paretoplanner.evidence import EvidenceStatus as E
 from paretoplanner.pipeline import (
+    PYTREE_PORT_TABLE,
     Arbitration,
     ConversionTarget,
+    ExportAlignmentError,
     FederationMember,
     FederationSpec,
     PipelineNodeMeta,
@@ -23,8 +25,11 @@ from paretoplanner.pipeline import (
     PipelineValueMeta,
     PortContractError,
     PortKind,
+    PytreeCategory,
+    PytreePortRule,
     RangeConstraint,
     TopologyError,
+    port_kind_for_pytree,
     reason_of,
     topological_order,
 )
@@ -103,6 +108,102 @@ def test_port_kind_is_a_strenum_so_it_serialises_as_its_value():
     assert PipelineValueMeta(port_kind=PortKind.TOKEN_IDS).model_dump(mode="json")["port_kind"] == (
         "token_ids"
     )
+
+
+# --- Pytree -> PortKind compatibility table (Spec 16 §3.3) -------------------------------------
+
+# Spec 16 §3.3, transcribed: category, default dialect type, and the explicit refinements the
+# table permits. `token_ids` / `kv_cache` are never a default for any type — only `Tensor` and the
+# container types may refine to them, and only when the caller declares it.
+_SPEC_PYTREE_ROWS: dict[str, tuple[PytreeCategory, PortKind, frozenset[PortKind]]] = {
+    "Tensor": (
+        PytreeCategory.LEAF,
+        PortKind.TENSOR,
+        frozenset({PortKind.TOKEN_IDS, PortKind.KV_CACHE}),
+    ),
+    **{
+        name: (PytreeCategory.LEAF, PortKind.STRUCTURED, frozenset())
+        for name in (
+            "Scalar",
+            "int",
+            "float",
+            "bool",
+            "str",
+            "ScalarType",
+            "Layout",
+            "MemoryFormat",
+            "Device",
+        )
+    },
+    **{
+        name: (
+            PytreeCategory.CONTAINER,
+            PortKind.STRUCTURED,
+            frozenset({PortKind.TOKEN_IDS, PortKind.KV_CACHE}),
+        )
+        for name in ("Tuple", "List", "Dict", "NamedTuple", "Dataclass")
+    },
+}
+
+
+def test_pytree_table_is_exactly_the_spec_3_3_mapping():
+    assert set(PYTREE_PORT_TABLE) == set(_SPEC_PYTREE_ROWS)
+    for name, (category, default_port, refinements) in _SPEC_PYTREE_ROWS.items():
+        rule = PYTREE_PORT_TABLE[name]
+        assert rule.pytree_type == name
+        assert rule.category is category
+        assert rule.default_port is default_port
+        assert rule.allowed_refinements == refinements
+
+
+def test_pytree_table_is_immutable():
+    with pytest.raises(TypeError):
+        PYTREE_PORT_TABLE["Tensor"] = PYTREE_PORT_TABLE["Tensor"]  # type: ignore[index]
+
+
+def test_pytree_rule_is_frozen_and_refuses_unknown_fields():
+    rule = PYTREE_PORT_TABLE["Tensor"]
+    with pytest.raises(ValidationError):
+        rule.default_port = PortKind.BYTES
+    with pytest.raises(ValidationError):
+        PytreePortRule(
+            pytree_type="Tensor",
+            category=PytreeCategory.LEAF,
+            default_port=PortKind.TENSOR,
+            surprise=True,
+        )
+
+
+@pytest.mark.parametrize("pytree_type", sorted(_SPEC_PYTREE_ROWS))
+def test_port_kind_for_pytree_never_guesses_a_refinement(pytree_type):
+    """With no declaration the resolver returns the default; it infers nothing from the type."""
+    assert port_kind_for_pytree(pytree_type) is _SPEC_PYTREE_ROWS[pytree_type][1]
+
+
+@pytest.mark.parametrize("declared", [PortKind.TOKEN_IDS, PortKind.KV_CACHE])
+def test_port_kind_for_pytree_accepts_a_permitted_refinement(declared):
+    # `Tensor` is a leaf whose element is itself; a container's leaf composition is the caller's
+    # contract (§3.3), so the type-only resolver admits the declared refinement it permits.
+    assert port_kind_for_pytree("Tensor", declared=declared) is declared
+    assert port_kind_for_pytree("Tuple", declared=declared) is declared
+
+
+def test_port_kind_for_pytree_accepts_the_default_and_the_wildcard():
+    assert port_kind_for_pytree("Tensor", declared=PortKind.TENSOR) is PortKind.TENSOR
+    assert port_kind_for_pytree("int", declared=PortKind.ANY) is PortKind.ANY
+
+
+def test_port_kind_for_pytree_refuses_an_unknown_type():
+    with pytest.raises(ExportAlignmentError) as exc:
+        port_kind_for_pytree("FakeTensor")
+    assert reason_of(exc.value) == "port_kind_mismatch"
+
+
+@pytest.mark.parametrize("pytree_type", ["Scalar", "int", "float", "bool", "str", "Device"])
+def test_port_kind_for_pytree_refuses_a_refinement_the_table_does_not_permit(pytree_type):
+    with pytest.raises(ExportAlignmentError) as exc:
+        port_kind_for_pytree(pytree_type, declared=PortKind.TOKEN_IDS)
+    assert reason_of(exc.value) == "port_kind_mismatch"
 
 
 # --- Arbitration / Aggregation -----------------------------------------------------------------

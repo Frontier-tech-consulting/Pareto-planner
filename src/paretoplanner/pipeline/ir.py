@@ -44,11 +44,19 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 from pydantic_core import PydanticCustomError
 
 from paretoplanner.evidence import EvidenceStatus, min_trust
 from paretoplanner.pipeline.errors import (
+    ExportAlignmentError,
     PortContractError,
     TopologyError,
     reason_of,
@@ -62,13 +70,17 @@ __all__ = [
     "ConversionTarget",
     "FederationMember",
     "FederationSpec",
+    "PYTREE_PORT_TABLE",
     "PipelineNodeMeta",
     "PipelineOperand",
     "PipelineStageIR",
     "PipelineValueMeta",
     "PortKind",
+    "PytreeCategory",
+    "PytreePortRule",
     "RangeConstraint",
     "SymInt",
+    "port_kind_for_pytree",
     "reason_of",
     "topological_order",
 ]
@@ -99,6 +111,126 @@ class PortKind(StrEnum):
     KV_CACHE = "kv_cache"
     STRUCTURED = "structured"
     ANY = "any"
+
+
+class PytreeCategory(StrEnum):
+    """Category of a ``torch.export`` Pytree type in Spec 16 §3.3."""
+
+    LEAF = "leaf"
+    CONTAINER = "container"
+
+
+class PytreePortRule(BaseModel):
+    """Compatibility rule mapping one ``torch.export`` Pytree type to :class:`PortKind`.
+
+    This is a **type compatibility table**, never a payload classifier: ``token_ids`` and
+    ``kv_cache`` are never inferred from dtype, device, or shape — they must be explicitly
+    declared and permitted by :attr:`allowed_refinements`.
+
+    Attributes:
+        pytree_type (str): ``torch.export`` leaf or container type name (e.g., ``"Tensor"``).
+        category (PytreeCategory): Whether the type is a leaf or a container.
+        default_port (PortKind): Default dialect type when no refinement is declared.
+        allowed_refinements (frozenset[PortKind]): Explicit :class:`PortKind` refinements
+            permitted when declared by the caller.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    pytree_type: str = Field(min_length=1)
+    category: PytreeCategory
+    default_port: PortKind
+    allowed_refinements: frozenset[PortKind] = Field(default_factory=frozenset)
+
+
+_LEAF_STRUCTURED_TYPES: tuple[str, ...] = (
+    "Scalar",
+    "int",
+    "float",
+    "bool",
+    "str",
+    "ScalarType",
+    "Layout",
+    "MemoryFormat",
+    "Device",
+)
+_CONTAINER_TYPES: tuple[str, ...] = (
+    "Tuple",
+    "List",
+    "Dict",
+    "NamedTuple",
+    "Dataclass",
+)
+
+#: Immutable Pytree -> :class:`PortKind` compatibility table (Spec 16 §3.3).
+PYTREE_PORT_TABLE: Mapping[str, PytreePortRule] = MappingProxyType(
+    {
+        "Tensor": PytreePortRule(
+            pytree_type="Tensor",
+            category=PytreeCategory.LEAF,
+            default_port=PortKind.TENSOR,
+            allowed_refinements=frozenset({PortKind.TOKEN_IDS, PortKind.KV_CACHE}),
+        ),
+        **{
+            name: PytreePortRule(
+                pytree_type=name,
+                category=PytreeCategory.LEAF,
+                default_port=PortKind.STRUCTURED,
+            )
+            for name in _LEAF_STRUCTURED_TYPES
+        },
+        **{
+            name: PytreePortRule(
+                pytree_type=name,
+                category=PytreeCategory.CONTAINER,
+                default_port=PortKind.STRUCTURED,
+                allowed_refinements=frozenset({PortKind.TOKEN_IDS, PortKind.KV_CACHE}),
+            )
+            for name in _CONTAINER_TYPES
+        },
+    }
+)
+
+
+def port_kind_for_pytree(
+    pytree_type: str,
+    *,
+    declared: PortKind | None = None,
+) -> PortKind:
+    """Resolve a ``torch.export`` Pytree type to its compatible :class:`PortKind`.
+
+    Args:
+        pytree_type (str): Pytree leaf or container type name (key in :data:`PYTREE_PORT_TABLE`).
+        declared (PortKind | None): Optional explicit refinement declared on the stage.
+
+    Returns:
+        PortKind: ``rule.default_port`` when ``declared is None``, or ``declared`` if compatible.
+
+    Raises:
+        ExportAlignmentError: With reason ``"port_kind_mismatch"`` if ``pytree_type`` is unknown
+            or ``declared`` is not a permitted refinement for ``pytree_type``.
+    """
+    rule = PYTREE_PORT_TABLE.get(pytree_type)
+    if rule is None:
+        raise ExportAlignmentError(
+            "port_kind_mismatch",
+            f"pytree type {pytree_type!r} is not in PYTREE_PORT_TABLE "
+            f"(known: {', '.join(sorted(PYTREE_PORT_TABLE))})",
+        )
+    if declared is None:
+        return rule.default_port
+    if (
+        declared is PortKind.ANY
+        or declared is rule.default_port
+        or declared in rule.allowed_refinements
+    ):
+        return declared
+    raise ExportAlignmentError(
+        "port_kind_mismatch",
+        f"pytree type {pytree_type!r} defaults to {rule.default_port.value!r} and cannot refine "
+        f"to {declared.value!r} (allowed: "
+        f"{', '.join(sorted(k.value for k in rule.allowed_refinements)) or 'none'})",
+    )
 
 
 #: How a federation's per-member latencies become the operation's latency. Named, not implied, so a
@@ -546,6 +678,13 @@ class PipelineStageIR(BaseModel):
             Mapping[str, RangeConstraint]: Read-only mapping proxy preventing post-init mutation.
         """
         return MappingProxyType(dict(value))
+
+    @field_serializer("range_constraints")
+    def _serialize_range_constraints(
+        self, value: Mapping[str, RangeConstraint]
+    ) -> dict[str, RangeConstraint]:
+        """Serialize ``MappingProxyType`` as a plain ``dict`` for lossless JSON round-trips."""
+        return dict(value)
 
     @property
     def upstream_ids(self) -> tuple[str, ...]:
