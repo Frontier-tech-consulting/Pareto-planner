@@ -159,6 +159,11 @@ class PortConstraint(BaseModel):
     allowed_kinds: frozenset[PortKind] = Field(min_length=1)
     arity: PortArity = PortArity.SINGLE
 
+    @field_serializer("allowed_kinds")
+    def _serialize_allowed_kinds(self, value: frozenset[PortKind]) -> list[str]:
+        """Serialize ``allowed_kinds`` in sorted order for deterministic JSON digests."""
+        return sorted(kind.value for kind in value)
+
     @model_validator(mode="after")
     def _reject_wildcard_in_constraint(self) -> PortConstraint:
         """Disallow ``PortKind.ANY`` inside an explicit slot constraint."""
@@ -216,6 +221,11 @@ class PytreePortRule(BaseModel):
     category: PytreeCategory
     default_port: PortKind
     allowed_refinements: frozenset[PortKind] = Field(default_factory=frozenset)
+
+    @field_serializer("allowed_refinements")
+    def _serialize_allowed_refinements(self, value: frozenset[PortKind]) -> list[str]:
+        """Serialize ``allowed_refinements`` in sorted order for deterministic JSON digests."""
+        return sorted(kind.value for kind in value)
 
 
 _LEAF_STRUCTURED_TYPES: tuple[str, ...] = (
@@ -731,6 +741,16 @@ class ConversionTarget(BaseModel):
     required_attrs: frozenset[str]
     provenance: EvidenceStatus
 
+    @field_serializer("legal_ops", "required_attrs")
+    def _serialize_str_set(self, value: frozenset[str]) -> list[str]:
+        """Serialize string sets in sorted order for deterministic JSON digests."""
+        return sorted(value)
+
+    @field_serializer("legal_types")
+    def _serialize_legal_types(self, value: frozenset[PortKind]) -> list[str]:
+        """Serialize ``legal_types`` in sorted order for deterministic JSON digests."""
+        return sorted(kind.value for kind in value)
+
     @model_validator(mode="before")
     @classmethod
     def _require_target_provenance(cls, data: Any) -> Any:
@@ -874,6 +894,15 @@ class PipelineStageIR(BaseModel):
             Plain dictionary copy suitable for Pydantic JSON serialization.
         """
         return dict(value)
+
+    @field_serializer("accepted_input_kinds")
+    def _serialize_accepted_input_kinds(
+        self, value: frozenset[PortKind] | None
+    ) -> list[str] | None:
+        """Serialize ``accepted_input_kinds`` in sorted order for deterministic JSON digests."""
+        if value is None:
+            return None
+        return sorted(kind.value for kind in value)
 
     @property
     def upstream_ids(self) -> tuple[str, ...]:
