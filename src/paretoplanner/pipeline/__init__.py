@@ -26,6 +26,12 @@ from paretoplanner.pipeline.builder import (
     PipelineFxGraph,
 )
 from paretoplanner.pipeline.compile import compile_workload
+from paretoplanner.pipeline.data_adapters import (
+    DataPipelineExtraError,
+    DataPipelinePort,
+    DataStageTimings,
+    run_data_pipeline,
+)
 from paretoplanner.pipeline.dialect import (
     DIALECT_NAMESPACE,
     MLIR_SDK_AVAILABLE,
@@ -105,6 +111,9 @@ __all__ = [
     "AttrSpec",
     "ConversionRegistry",
     "ConversionTarget",
+    "DataPipelineExtraError",
+    "DataPipelinePort",
+    "DataStageTimings",
     "DefaultConversionLegalizer",
     "DialectError",
     "ExportAlignmentError",
@@ -150,6 +159,7 @@ __all__ = [
     "port_kind_for_pytree",
     "print_mlir_module",
     "reason_of",
+    "run_data_pipeline",
     "to_mlir_module",
     "topological_order",
     "unavailable",

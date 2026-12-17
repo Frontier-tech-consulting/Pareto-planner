@@ -10,6 +10,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, Protocol, runtime_checkable
 
+from paretoplanner.pipeline.data_adapters import DataPipelinePort
+
 
 @runtime_checkable
 class ServingPort(Protocol):
@@ -139,6 +141,7 @@ def default_registry() -> AdapterRegistry:
 __all__ = [
     "AdapterRegistry",
     "ClusterPort",
+    "DataPipelinePort",
     "EdgePort",
     "ExecutionPlane",
     "KernelPort",
