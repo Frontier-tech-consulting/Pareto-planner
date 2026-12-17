@@ -1,4 +1,4 @@
-"""Planner-aware data-plane port contract and phase serialization models.
+"""Planner-aware data-plane port contract, ``dlt`` adapter, and phase serialization models.
 
 Generic ELT tools (such as ``dlt`` or Airbyte) handle extract, normalize, and load
 mechanics in isolation, without visibility into downstream LLM serving SLAs, token
@@ -13,27 +13,35 @@ typed, JSON-serializable, planner-aware contracts:
 * **Serializable Phase Artifacts (`ExtractedBatch`, `NormalizedPackage`,
   `LoadedDataset`):** Replace untyped ``Any`` hand-offs with frozen Pydantic models
   that survive JSON serialization across orchestrators, subprocesses, and mocks.
-* **Port & Runner (`DataPipelinePort`, `run_data_pipeline`):** Enforces
-  ``extract -> normalize -> load -> timings``, records OS wall and CPU clocks
-  (``RUSAGE_SELF`` + ``RUSAGE_CHILDREN``), and fails closed via
-  ``DataPipelineNotEngagedError`` if zero rows/bytes move or required corpus
-  columns are missing.
+* **Adapters (`DltPipelineAdapter`, `MockDataAdapter`):** ``DltPipelineAdapter``
+  delegates directly to ``dlt.Pipeline.extract()``, ``.normalize()``, and ``.load()``
+  (reading ``ExtractInfo``, ``NormalizeInfo``, and ``LoadInfo``) and converts durations
+  to milliseconds at the boundary; ``MockDataAdapter`` provides a deterministic
+  offline implementation tagged ``modelled``.
+* **Evidence Emission (`data_result_to_evidence_record`):** Produces an ``L1``
+  ``EvidenceRecord`` with ``scope="data_etl"`` that feeds Amdahl ceilings while
+  remaining excluded from ``serving_e2e`` frontiers.
 
 Bare installs (``pydantic`` + ``pyyaml`` only) import this module with no optional
-data-plane dependencies; adapters requiring ``dlt`` fail closed with
-``DataPipelineExtraError`` naming the ``[data]`` extra.
+data-plane dependencies; instantiating ``DltPipelineAdapter`` without ``dlt`` fails
+closed with ``DataPipelineExtraError`` naming the ``[data]`` extra.
 
 Typical usage example:
 
     >>> from paretoplanner.dataplane.spec import PipelineSpec
-    >>> from paretoplanner.pipeline.data_adapters import DataPipelineContext
+    >>> from paretoplanner.pipeline.data_adapters import (
+    ...     DataPipelineContext,
+    ...     MockDataAdapter,
+    ...     run_data_pipeline,
+    ... )
     >>> ctx = DataPipelineContext(
     ...     pipeline_spec=PipelineSpec(table_name="docs", source_kind="iterable"),
     ...     data_format="parquet",
     ...     normalizer_bypass=True,
     ... )
-    >>> ctx.normalizer_bypass
-    True
+    >>> res = run_data_pipeline(MockDataAdapter(), [{"id": 1, "text": "hello"}], context=ctx)
+    >>> res.timings.provenance.value
+    'modelled'
 
 See Also:
     * ``paretoplanner.dataplane.spec`` — ``PipelineSpec`` and ``CorpusSpec``.
@@ -42,30 +50,59 @@ See Also:
 
 from __future__ import annotations
 
+import importlib.metadata
+import json
 import resource
+import tempfile
 import time
+from collections.abc import Iterable, Mapping
+from pathlib import Path
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic_core import PydanticCustomError
 
 from paretoplanner.dataplane.spec import CorpusSpec, PipelineSpec
-from paretoplanner.evidence import EvidenceStatus
+from paretoplanner.evidence import (
+    DeviceInfo,
+    EvidenceRecord,
+    EvidenceStatus,
+    Metrics,
+    SoftwareInfo,
+    Verdict,
+    WorkloadFingerprint,
+)
 
 __all__ = [
+    "DLT_AVAILABLE",
     "DataPipelineContext",
     "DataPipelineExtraError",
     "DataPipelineNotEngagedError",
     "DataPipelinePort",
     "DataPipelineRunResult",
     "DataStageTimings",
+    "DltPipelineAdapter",
     "ExtractedBatch",
     "LoadedDataset",
+    "MockDataAdapter",
     "NormalizedPackage",
+    "data_result_to_evidence_record",
     "run_data_pipeline",
 ]
 
 DataFormat = Literal["arrow", "parquet", "jsonl", "records"]
+
+
+def _dlt_version() -> str | None:
+    """Returns the installed ``dlt`` distribution version, or ``None`` if absent."""
+    try:
+        return importlib.metadata.version("dlt")
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
+#: ``True`` when the ``dlt`` distribution (``paretoplanner[data]``) is installed.
+DLT_AVAILABLE: bool = _dlt_version() is not None
 
 
 class DataPipelineExtraError(RuntimeError):
@@ -314,8 +351,8 @@ class DataPipelineRunResult(BaseModel):
 class DataPipelinePort(Protocol):
     """Typed L1/L3 data-plane port protocol (``extract -> normalize -> load -> timings``).
 
-    Concrete adapters (``DltPipelineAdapter``) and offline test adapters
-    (``MockDataAdapter``) implement these four methods so the planner can measure
+    Concrete adapters (:class:`DltPipelineAdapter`) and offline test adapters
+    (:class:`MockDataAdapter`) implement these four methods so the planner can measure
     ingestion and chunking as an Amdahl stage without hardcoding any ETL framework.
     """
 
@@ -324,48 +361,439 @@ class DataPipelinePort(Protocol):
     def extract(
         self, source: Any, *, context: DataPipelineContext | None = None
     ) -> ExtractedBatch:
-        """Extracts raw records or Arrow/Parquet batches from ``source``.
-
-        Args:
-            source: Iterable of records, filesystem URI/glob, or source configuration.
-            context: Optional planner context carrying ``PipelineSpec`` and format flags.
-
-        Returns:
-            Serializable :class:`ExtractedBatch` describing extracted rows and payload refs.
-        """
+        """Extracts raw records or Arrow/Parquet batches from ``source``."""
         ...
 
     def normalize(
         self, extracted: ExtractedBatch, *, context: DataPipelineContext | None = None
     ) -> NormalizedPackage:
-        """Normalizes an extracted batch into load-ready schema or bypasses for Arrow/Parquet.
-
-        Args:
-            extracted: Output from :meth:`extract`.
-            context: Optional planner context (``normalizer_bypass`` controls flattening).
-
-        Returns:
-            Serializable :class:`NormalizedPackage` ready for destination loading.
-        """
+        """Normalizes an extracted batch into load-ready schema or bypasses for Arrow/Parquet."""
         ...
 
     def load(
         self, normalized: NormalizedPackage, *, context: DataPipelineContext | None = None
     ) -> LoadedDataset:
-        """Loads a normalized package to the configured destination.
-
-        Args:
-            normalized: Output from :meth:`normalize`.
-            context: Optional planner context specifying destination and disposition.
-
-        Returns:
-            Serializable :class:`LoadedDataset` reporting destination counts and status.
-        """
+        """Loads a normalized package to the configured destination."""
         ...
 
     def timings(self) -> DataStageTimings:
         """Returns millisecond phase timings and throughput for the completed run."""
         ...
+
+
+def _step_elapsed_ms(step_info: Any, wall_fallback_ms: float) -> float:
+    """Converts a ``dlt`` ``StepInfo`` timestamp pair to milliseconds at the boundary."""
+    started = getattr(step_info, "started_at", None)
+    finished = getattr(step_info, "finished_at", None)
+    if started is not None and finished is not None:
+        delta_ms = (finished - started).total_seconds() * 1000.0
+        if delta_ms > 0.0:
+            return round(delta_ms, 6)
+    return round(max(wall_fallback_ms, 1e-6), 6)
+
+
+def _package_job_bytes(packages: Iterable[Any], bucket: str) -> tuple[int, int]:
+    """Sums job file sizes and counts jobs inside a ``dlt`` load package bucket."""
+    total_bytes = 0
+    job_count = 0
+    for pkg in packages:
+        for job in pkg.jobs.get(bucket, ()):
+            job_count += 1
+            total_bytes += int(getattr(job, "file_size", 0) or 0)
+    return total_bytes, job_count
+
+
+class DltPipelineAdapter:
+    """Real ``dlt`` (dlthub) implementation of :class:`DataPipelinePort`.
+
+    Delegates directly to ``dlt.pipeline(...).extract()``, ``.normalize()``, and
+    ``.load()`` (reading ``ExtractInfo``, ``NormalizeInfo``, and ``LoadInfo``) and
+    converts all durations to milliseconds at the adapter boundary. Emits
+    ``EvidenceStatus.MEASURED`` numbers.
+
+    Raises:
+        DataPipelineExtraError: If ``dlt`` (``paretoplanner[data]``) is not installed.
+    """
+
+    engine: str = "dlt"
+
+    def __init__(self, *, dataset_name: str = "paretoplanner") -> None:
+        """Initializes the ``dlt`` adapter after verifying the ``[data]`` extra."""
+        version = _dlt_version()
+        if version is None:
+            raise DataPipelineExtraError(
+                "missing_extra",
+                extra="data",
+                detail="install with: pip install 'paretoplanner[data]'",
+            )
+        self.dlt_version = version
+        self.dataset_name = dataset_name
+        self._tempdir: tempfile.TemporaryDirectory[str] | None = None
+        self._pipeline: Any = None
+        self._last_extracted: ExtractedBatch | None = None
+        self._last_normalized: NormalizedPackage | None = None
+        self._last_loaded: LoadedDataset | None = None
+        self._run_wall_start: float | None = None
+        self._run_wall_ms: float | None = None
+
+    @classmethod
+    def available(cls) -> bool:
+        """Returns whether the ``dlt`` distribution is installed."""
+        return _dlt_version() is not None
+
+    def _ensure_workdir(self, context: DataPipelineContext | None) -> Path:
+        if context is not None and context.workdir:
+            path = Path(context.workdir)
+            path.mkdir(parents=True, exist_ok=True)
+            return path
+        if self._tempdir is None:
+            self._tempdir = tempfile.TemporaryDirectory(prefix="paretoplanner-dlt-")
+        return Path(self._tempdir.name)
+
+    def _build_destination(self, spec: PipelineSpec, workdir: Path) -> tuple[Any, str]:
+        import dlt
+
+        if spec.sink_kind == "duckdb":
+            target = spec.sink_ref or str(workdir / f"{spec.table_name}.duckdb")
+            return dlt.destinations.duckdb(credentials=target), target
+        bucket = spec.sink_ref or str(workdir / "lake")
+        return dlt.destinations.filesystem(bucket_url=bucket), bucket
+
+    def extract(
+        self, source: Any, *, context: DataPipelineContext | None = None
+    ) -> ExtractedBatch:
+        """Runs ``dlt.Pipeline.extract()`` and wraps ``ExtractInfo`` in ``ExtractedBatch``."""
+        import dlt
+
+        spec = (
+            context.pipeline_spec
+            if context is not None
+            else PipelineSpec(table_name="etl_table", source_kind="iterable")
+        )
+        workdir = self._ensure_workdir(context)
+        destination, dest_label = self._build_destination(spec, workdir)
+        self._pipeline = dlt.pipeline(
+            pipeline_name=f"paretoplanner_{spec.table_name}",
+            destination=destination,
+            dataset_name=self.dataset_name,
+            pipelines_dir=str(workdir / "dlt"),
+        )
+
+        # Materialize iterable rows once if passed as a list/iterable so we can observe columns
+        # without exhausting a one-shot generator before dlt reads it.
+        if isinstance(source, Iterable) and not isinstance(source, (str, bytes, Mapping)):
+            materialized = list(source)
+            cols = (
+                tuple(str(k) for k in materialized[0])
+                if materialized and isinstance(materialized[0], Mapping)
+                else ()
+            )
+            payload: Any = (
+                dlt.resource(
+                    materialized,
+                    name=spec.table_name,
+                    primary_key=spec.primary_key,
+                    write_disposition=spec.write_disposition,
+                )
+                if spec.primary_key
+                else materialized
+            )
+            rows_hint = len(materialized)
+        else:
+            payload = source
+            cols = ()
+            rows_hint = 0
+
+        self._run_wall_start = time.perf_counter()
+        t0 = time.perf_counter()
+        extract_kwargs: dict[str, Any] = {"table_name": spec.table_name}
+        if not spec.primary_key:
+            extract_kwargs["write_disposition"] = spec.write_disposition
+        if context is not None and context.data_format in ("parquet", "jsonl"):
+            extract_kwargs["loader_file_format"] = context.data_format
+
+        extract_info = self._pipeline.extract(payload, **extract_kwargs)
+        wall_ms = (time.perf_counter() - t0) * 1000.0
+        extract_ms = _step_elapsed_ms(extract_info, wall_ms)
+
+        load_id = (
+            str(extract_info.loads_ids[0])
+            if getattr(extract_info, "loads_ids", None)
+            else "dlt-extract"
+        )
+        bytes_extracted, job_count = _package_job_bytes(
+            getattr(extract_info, "load_packages", ()), "new_jobs"
+        )
+        batch = ExtractedBatch(
+            load_id=load_id,
+            table_name=spec.table_name,
+            source_kind=spec.source_kind,
+            data_format=context.data_format if context is not None else "records",
+            rows_extracted=rows_hint,
+            bytes_extracted=bytes_extracted,
+            columns=cols,
+            extract_ms=extract_ms,
+            normalizer_bypass=bool(context and context.normalizer_bypass),
+            engine_info={
+                "dlt_version": self.dlt_version,
+                "destination": dest_label,
+                "new_jobs": job_count,
+                "info_type": type(extract_info).__name__,
+            },
+        )
+        self._last_extracted = batch
+        return batch
+
+    def normalize(
+        self, extracted: ExtractedBatch, *, context: DataPipelineContext | None = None
+    ) -> NormalizedPackage:
+        """Runs ``dlt.Pipeline.normalize()`` and wraps ``NormalizeInfo``."""
+        if self._pipeline is None:
+            raise RuntimeError("DltPipelineAdapter.normalize() called before extract()")
+
+        t0 = time.perf_counter()
+        norm_info = self._pipeline.normalize()
+        wall_ms = (time.perf_counter() - t0) * 1000.0
+        normalize_ms = _step_elapsed_ms(norm_info, wall_ms)
+
+        row_counts: dict[str, int] = dict(getattr(norm_info, "row_counts", {}) or {})
+        user_rows = sum(
+            int(cnt) for tbl, cnt in row_counts.items() if not str(tbl).startswith("_dlt")
+        )
+        if user_rows == 0:
+            user_rows = extracted.rows_extracted
+        norm_bytes, job_count = _package_job_bytes(
+            getattr(norm_info, "load_packages", ()), "new_jobs"
+        )
+
+        # Read observed columns back from the live dlt schema when available.
+        cols = extracted.columns
+        try:
+            table_schema = self._pipeline.default_schema.tables.get(extracted.table_name, {})
+            schema_cols = tuple(
+                c
+                for c in (table_schema.get("columns") or {})
+                if not str(c).startswith("_dlt")
+            )
+            if schema_cols:
+                cols = schema_cols
+        except Exception:  # noqa: BLE001
+            pass
+
+        pkg = NormalizedPackage(
+            load_id=extracted.load_id,
+            table_name=extracted.table_name,
+            data_format=extracted.data_format,
+            rows_normalized=user_rows,
+            bytes_normalized=norm_bytes or extracted.bytes_extracted,
+            columns=cols,
+            normalize_ms=normalize_ms,
+            bypassed=bool(context and context.normalizer_bypass),
+            schema_hash=getattr(self._pipeline.default_schema, "version_hash", None),
+            engine_info={
+                "dlt_version": self.dlt_version,
+                "row_counts": {k: int(v) for k, v in row_counts.items()},
+                "new_jobs": job_count,
+                "info_type": type(norm_info).__name__,
+            },
+        )
+        self._last_normalized = pkg
+        return pkg
+
+    def load(
+        self, normalized: NormalizedPackage, *, context: DataPipelineContext | None = None
+    ) -> LoadedDataset:
+        """Runs ``dlt.Pipeline.load()`` and wraps ``LoadInfo`` in ``LoadedDataset``."""
+        if self._pipeline is None:
+            raise RuntimeError("DltPipelineAdapter.load() called before extract()")
+
+        t0 = time.perf_counter()
+        load_info = self._pipeline.load()
+        wall_ms = (time.perf_counter() - t0) * 1000.0
+        load_ms = _step_elapsed_ms(load_info, wall_ms)
+        if self._run_wall_start is not None:
+            self._run_wall_ms = max(
+                (time.perf_counter() - self._run_wall_start) * 1000.0, 1e-6
+            )
+
+        completed_bytes, completed_jobs = _package_job_bytes(
+            getattr(load_info, "load_packages", ()), "completed_jobs"
+        )
+        _, failed_jobs = _package_job_bytes(
+            getattr(load_info, "load_packages", ()), "failed_jobs"
+        )
+        dest_name = str(getattr(load_info, "destination_name", "") or "dlt")
+        dataset = str(getattr(load_info, "dataset_name", "") or self.dataset_name)
+
+        loaded = LoadedDataset(
+            load_id=normalized.load_id,
+            destination=f"{dest_name}:{dataset}",
+            table_name=normalized.table_name,
+            rows_loaded=normalized.rows_normalized,
+            bytes_loaded=completed_bytes or normalized.bytes_normalized,
+            columns=normalized.columns,
+            load_ms=load_ms,
+            failed_jobs=failed_jobs,
+            engine_elapsed_ms=load_ms,
+            provenance=EvidenceStatus.MEASURED,
+            engine_info={
+                "dlt_version": self.dlt_version,
+                "completed_jobs": completed_jobs,
+                "has_data": bool(getattr(load_info, "has_data", False)),
+                "info_type": type(load_info).__name__,
+            },
+        )
+        self._last_loaded = loaded
+        return loaded
+
+    def timings(self) -> DataStageTimings:
+        """Returns millisecond phase timings and throughput from the last completed ``dlt`` run."""
+        if (
+            self._last_extracted is None
+            or self._last_normalized is None
+            or self._last_loaded is None
+        ):
+            raise RuntimeError("DltPipelineAdapter.timings() called before load()")
+
+        e_ms = self._last_extracted.extract_ms
+        n_ms = self._last_normalized.normalize_ms
+        l_ms = self._last_loaded.load_ms
+        phase_sum = e_ms + n_ms + l_ms
+        total_ms = round(max(self._run_wall_ms or phase_sum, phase_sum, 1e-6), 6)
+        rows = self._last_loaded.rows_loaded
+        nbytes = self._last_loaded.bytes_loaded
+        secs = total_ms / 1000.0
+
+        return DataStageTimings(
+            extract_ms=e_ms,
+            normalize_ms=n_ms,
+            load_ms=l_ms,
+            total_ms=total_ms,
+            rows_processed=rows,
+            bytes_processed=nbytes,
+            rows_per_s=round(rows / secs, 6),
+            mb_per_s=round((nbytes / 1_000_000.0) / secs, 6),
+            provenance=EvidenceStatus.MEASURED,
+        )
+
+
+class MockDataAdapter:
+    """Deterministic offline :class:`DataPipelinePort` adapter for CI and unit tests.
+
+    Executes ``extract -> normalize -> load -> timings`` with zero optional
+    dependencies and zero disk I/O, tagging all timings ``EvidenceStatus.MODELLED``.
+    """
+
+    engine: str = "mock-data"
+
+    def __init__(
+        self,
+        *,
+        extract_ms: float = 10.0,
+        normalize_ms: float = 20.0,
+        load_ms: float = 30.0,
+        overhead_ms: float = 0.0,
+    ) -> None:
+        """Initializes synthetic deterministic phase durations in milliseconds."""
+        self._extract_ms = extract_ms
+        self._normalize_ms = normalize_ms
+        self._load_ms = load_ms
+        self._overhead_ms = overhead_ms
+        self._last_extracted: ExtractedBatch | None = None
+        self._last_normalized: NormalizedPackage | None = None
+        self._last_loaded: LoadedDataset | None = None
+
+    def extract(
+        self, source: Any, *, context: DataPipelineContext | None = None
+    ) -> ExtractedBatch:
+        """Simulates extraction over an in-memory iterable."""
+        rows = [dict(r) if isinstance(r, Mapping) else {"value": r} for r in source]
+        cols = tuple(str(k) for k in rows[0]) if rows else ()
+        total_bytes = sum(len(json.dumps(r, sort_keys=True).encode("utf-8")) for r in rows)
+        spec = context.pipeline_spec if context is not None else None
+        batch = ExtractedBatch(
+            load_id="mock-001",
+            table_name=spec.table_name if spec is not None else "mock_table",
+            source_kind=spec.source_kind if spec is not None else "iterable",
+            data_format=context.data_format if context is not None else "records",
+            rows_extracted=len(rows),
+            bytes_extracted=total_bytes,
+            columns=cols,
+            extract_ms=self._extract_ms,
+            inline_records=tuple(rows),
+            normalizer_bypass=bool(context and context.normalizer_bypass),
+        )
+        self._last_extracted = batch
+        return batch
+
+    def normalize(
+        self, extracted: ExtractedBatch, *, context: DataPipelineContext | None = None
+    ) -> NormalizedPackage:
+        """Simulates schema normalization or Arrow/Parquet bypass."""
+        bypass = bool(context and context.normalizer_bypass and extracted.normalizer_bypass)
+        norm_ms = round(self._normalize_ms * 0.25, 6) if bypass else self._normalize_ms
+        pkg = NormalizedPackage(
+            load_id=extracted.load_id,
+            table_name=extracted.table_name,
+            data_format=extracted.data_format,
+            rows_normalized=extracted.rows_extracted,
+            bytes_normalized=extracted.bytes_extracted,
+            columns=extracted.columns,
+            normalize_ms=norm_ms,
+            bypassed=bypass,
+            inline_records=extracted.inline_records,
+            schema_hash="mock-schema-v1",
+        )
+        self._last_normalized = pkg
+        return pkg
+
+    def load(
+        self, normalized: NormalizedPackage, *, context: DataPipelineContext | None = None
+    ) -> LoadedDataset:
+        """Simulates destination loading with ``EvidenceStatus.MODELLED``."""
+        spec = context.pipeline_spec if context is not None else None
+        dest = (spec.sink_ref if spec is not None and spec.sink_ref else "mock://memory")
+        loaded = LoadedDataset(
+            load_id=normalized.load_id,
+            destination=dest,
+            table_name=normalized.table_name,
+            rows_loaded=normalized.rows_normalized,
+            bytes_loaded=normalized.bytes_normalized,
+            columns=normalized.columns,
+            load_ms=self._load_ms,
+            failed_jobs=0,
+            engine_elapsed_ms=self._load_ms,
+            provenance=EvidenceStatus.MODELLED,
+        )
+        self._last_loaded = loaded
+        return loaded
+
+    def timings(self) -> DataStageTimings:
+        """Returns deterministic modelled timings for the last mock run."""
+        if (
+            self._last_extracted is None
+            or self._last_normalized is None
+            or self._last_loaded is None
+        ):
+            raise RuntimeError("MockDataAdapter.timings() called before load()")
+        e_ms = self._last_extracted.extract_ms
+        n_ms = self._last_normalized.normalize_ms
+        l_ms = self._last_loaded.load_ms
+        total_ms = round(max(e_ms + n_ms + l_ms + self._overhead_ms, 1e-6), 6)
+        secs = total_ms / 1000.0
+        rows = self._last_loaded.rows_loaded
+        nbytes = self._last_loaded.bytes_loaded
+        return DataStageTimings(
+            extract_ms=e_ms,
+            normalize_ms=n_ms,
+            load_ms=l_ms,
+            total_ms=total_ms,
+            rows_processed=rows,
+            bytes_processed=nbytes,
+            rows_per_s=round(rows / secs, 6),
+            mb_per_s=round((nbytes / 1_000_000.0) / secs, 6),
+            provenance=EvidenceStatus.MODELLED,
+        )
 
 
 def _cpu_ms() -> float:
@@ -382,11 +810,6 @@ def run_data_pipeline(
     context: DataPipelineContext | None = None,
 ) -> DataPipelineRunResult:
     """Executes ``extract -> normalize -> load -> timings`` with context and engagement checks.
-
-    Orchestrates the three ELT phases, verifies serializable phase contracts, enforces
-    fail-closed engagement checks (failed jobs, zero rows, zero bytes, or missing
-    ``CorpusSpec.required_columns``), and returns a complete
-    :class:`DataPipelineRunResult`.
 
     Args:
         adapter: Concrete or mock adapter implementing :class:`DataPipelinePort`.
@@ -485,4 +908,86 @@ def run_data_pipeline(
         timings=final_timings,
         corpus_satisfied=satisfied,
         corpus_coverage_ratio=coverage,
+    )
+
+
+def data_result_to_evidence_record(
+    result: DataPipelineRunResult,
+    *,
+    spec_ref: str = "specs/13-runtime-middle-layer/SPEC.md",
+    workload_name: str = "data-etl",
+    device: DeviceInfo | None = None,
+    source: str | None = None,
+) -> EvidenceRecord:
+    """Converts a :class:`DataPipelineRunResult` into an ``L1`` ``scope='data_etl'`` record.
+
+    Args:
+        result: Completed run result from :func:`run_data_pipeline`.
+        spec_ref: Governing spec path recorded on the evidence row.
+        workload_name: Logical workload label recorded in ``WorkloadFingerprint``.
+        device: Optional host :class:`DeviceInfo` (defaults to host CPU with trust
+            matching ``result.timings.provenance``).
+        source: Optional evidence source string (auto-populated for ``measured`` runs).
+
+    Returns:
+        Validated :class:`EvidenceRecord` with ``layer="L1"`` and ``scope="data_etl"``.
+    """
+    prov = result.timings.provenance
+    resolved_device = device or DeviceInfo(
+        vendor="cpu",
+        name="host-cpu",
+        status=prov,
+    )
+    resolved_source = source or (
+        f"{result.engine}:{result.loaded.destination}:{result.loaded.load_id}"
+        if prov is EvidenceStatus.MEASURED
+        else ""
+    )
+    versions = {result.engine: str(result.loaded.engine_info.get("dlt_version", "mock"))}
+
+    return EvidenceRecord(
+        spec_ref=spec_ref,
+        layer="L1",
+        scope="data_etl",
+        provenance=prov,
+        source=resolved_source,
+        device=resolved_device,
+        software=SoftwareInfo(versions=versions),
+        workload=WorkloadFingerprint(
+            profile="dag",
+            context_profile=workload_name,
+            stages=[result.loaded.table_name],
+        ),
+        config={
+            "data_etl": {
+                "engine": result.engine,
+                "table_name": result.loaded.table_name,
+                "destination": result.loaded.destination,
+                "extract_ms": result.timings.extract_ms,
+                "normalize_ms": result.timings.normalize_ms,
+                "load_ms": result.timings.load_ms,
+                "total_ms": result.timings.total_ms,
+                "rows_processed": result.timings.rows_processed,
+                "bytes_processed": result.timings.bytes_processed,
+                "rows_per_s": result.timings.rows_per_s,
+                "mb_per_s": result.timings.mb_per_s,
+                "cpu_cost_usd": result.timings.cpu_cost_usd,
+                "corpus_satisfied": result.corpus_satisfied,
+            }
+        },
+        metrics=Metrics(
+            cold_start_ms=result.timings.total_ms,
+            util_pct=(
+                round(result.timings.cpu_busy_fraction * 100.0, 2)
+                if result.timings.cpu_busy_fraction is not None
+                else None
+            ),
+        ),
+        verdict=Verdict(
+            gate="pass" if result.corpus_satisfied else "fail",
+            notes=(
+                f"{result.engine} {result.timings.rows_processed} rows, "
+                f"{result.timings.mb_per_s:.3f} MB/s in {result.timings.total_ms:.2f} ms"
+            ),
+        ),
     )

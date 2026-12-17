@@ -117,6 +117,9 @@ def compute_frontier(
     if provenance is not None:
         wanted = provenance.value if isinstance(provenance, EvidenceStatus) else str(provenance)
         records = [r for r in records if r.provenance.value == wanted]
+    # Only end-to-end serving records belong on a serving Pareto frontier; L0 kernel
+    # and L1 data_etl records feed Amdahl ceilings instead.
+    records = [r for r in records if r.scope == "serving_e2e"]
     points: list[FrontierPoint] = []
     for record in records:
         quality = _quality_of(record)
@@ -150,7 +153,7 @@ def compute_frontier(
 
 
 def excluded_records(records: list[EvidenceRecord]) -> dict[str, str]:
-    """Why a record did not enter the frontier: which axis is missing."""
+    """Why a record did not enter the frontier: which axis or scope excluded it."""
     reasons: dict[str, str] = {}
     for record in records:
         missing = []
@@ -162,6 +165,8 @@ def excluded_records(records: list[EvidenceRecord]) -> dict[str, str]:
             missing.append("latency")
         if missing:
             reasons[record.id] = f"missing axis: {', '.join(missing)}"
+        elif record.scope != "serving_e2e":
+            reasons[record.id] = f"excluded scope: {record.scope}"
     return reasons
 
 

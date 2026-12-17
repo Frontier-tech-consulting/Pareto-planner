@@ -39,10 +39,10 @@ from paretoplanner.evidence.stack import RuntimeStack
 
 CostModelType = Literal["cloud_opex", "sovereign_capex"]
 Layer = Literal["L0", "L1", "L2", "L3", "L4", "X1"]
-# What a record describes. Serving records feed the 3D frontier; kernel rows feed
-# the Amdahl ceiling and must never be plotted as if they were end-to-end
-# serving points (a kernel has no serving cost and no task quality).
-Scope = Literal["serving_e2e", "kernel_l0"]
+# What a record describes. Serving records feed the 3D frontier; kernel and
+# data-ETL rows feed the Amdahl ceiling and must never be plotted as if they
+# were end-to-end serving points.
+Scope = Literal["serving_e2e", "kernel_l0", "data_etl"]
 
 SCHEMA_VERSION = "0.2"
 

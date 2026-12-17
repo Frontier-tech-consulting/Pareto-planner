@@ -27,15 +27,19 @@ from paretoplanner.pipeline.builder import (
 )
 from paretoplanner.pipeline.compile import compile_workload
 from paretoplanner.pipeline.data_adapters import (
+    DLT_AVAILABLE,
     DataPipelineContext,
     DataPipelineExtraError,
     DataPipelineNotEngagedError,
     DataPipelinePort,
     DataPipelineRunResult,
     DataStageTimings,
+    DltPipelineAdapter,
     ExtractedBatch,
     LoadedDataset,
+    MockDataAdapter,
     NormalizedPackage,
+    data_result_to_evidence_record,
     run_data_pipeline,
 )
 from paretoplanner.pipeline.dialect import (
@@ -117,6 +121,7 @@ __all__ = [
     "AttrSpec",
     "ConversionRegistry",
     "ConversionTarget",
+    "DLT_AVAILABLE",
     "DataPipelineContext",
     "DataPipelineExtraError",
     "DataPipelineNotEngagedError",
@@ -125,6 +130,7 @@ __all__ = [
     "DataStageTimings",
     "DefaultConversionLegalizer",
     "DialectError",
+    "DltPipelineAdapter",
     "ExportAlignmentError",
     "ExtractedBatch",
     "FederationError",
@@ -134,6 +140,7 @@ __all__ = [
     "LoweredPipeline",
     "LoweredStage",
     "LoweringError",
+    "MockDataAdapter",
     "NormalizedPackage",
     "OpSpec",
     "PipelineBuilder",
@@ -170,6 +177,7 @@ __all__ = [
     "port_kind_for",
     "port_kind_for_pytree",
     "print_mlir_module",
+    "data_result_to_evidence_record",
     "reason_of",
     "run_data_pipeline",
     "to_mlir_module",
