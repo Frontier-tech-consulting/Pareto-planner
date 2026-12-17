@@ -227,6 +227,27 @@ def render_dossier_markdown(payload: dict[str, Any], destination: str | Path) ->
             lines.append("_none_")
         lines.append("")
 
+    pipeline_ir = payload.get("pipeline_ir")
+    breakdown = payload.get("pipeline_latency_breakdown")
+    if pipeline_ir and breakdown:
+        lines += [
+            f"## Pipeline IR (`{pipeline_ir.get('dialect', 'pipeline')}`)",
+            "",
+            f"- host ms: **{breakdown.get('host_ms')}** | "
+            f"accelerator ms: **{breakdown.get('accelerator_ms')}** | "
+            f"total ms: **{breakdown.get('total_ms')}** "
+            f"(provenance: {breakdown.get('provenance')})",
+            "",
+            "| stage | intent | tier | ms | provenance |",
+            "|---|---|---|---|---|",
+        ]
+        lines += [
+            f"| `{row.get('stage_id')}` | {row.get('intent')} | {row.get('tier')} | "
+            f"{row.get('expected_ms')} | {row.get('provenance')} |"
+            for row in breakdown.get("per_stage", ())
+        ]
+        lines.append("")
+
     if payload.get("warnings"):
         lines += ["## Warnings", ""] + [f"- {warning}" for warning in payload["warnings"]] + [""]
     lines += [
