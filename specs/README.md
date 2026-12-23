@@ -42,7 +42,7 @@ green: the checker owns the gate side, the ticket's acceptance list is the human
 | 14 | [14-e2e-inference-benchmark](14-e2e-inference-benchmark/SPEC.md) | L1–L4 | W1 | IN PROGRESS | 7 gates | [DECISIONS](14-e2e-inference-benchmark/DECISIONS.md) | gemini-4-neon, 2026-12-07 (flex tier) — plan from MLPerf v6.1 / Modular MAX / llm-d / Qualcomm AI Hub methodologies |
 | 16 | [16-pipeline-ir](16-pipeline-ir/SPEC.md) | L1–L2 | W1 | IN PROGRESS | 10/10 | [DECISIONS](16-pipeline-ir/DECISIONS.md) | 10/10 gates green (PR #58); human review & sign-off pending |
 | 15 | [15-l0-isa](15-l0-isa/SPEC.md) | L0 (vocabulary contract) | W1 | IN PROGRESS | 11/11 | [DECISIONS](15-l0-isa/DECISIONS.md) | 3 reviews, all findings triaged — see the [review register](15-l0-isa/DECISIONS.md#review-register); human sign-off pending |
-| 32 | [32-evaluate-pipeline-facade](32-evaluate-pipeline-facade/SPEC.md) | L2 | W1 | IN PROGRESS | 7 gates | [DECISIONS](32-evaluate-pipeline-facade/DECISIONS.md) | S3.3 pre-implementation spec review (`#9`) — grounded in `llm-d`, NVIDIA Dynamo, Anthropic, Mistral, MIST, DualPath, Pareto Atlas |
+| 32 | [32-evaluate-pipeline-facade](32-evaluate-pipeline-facade/SPEC.md) | L2 | W1 | IN PROGRESS | 7/7 | [DECISIONS](32-evaluate-pipeline-facade/DECISIONS.md) | 7/7 gates green (`#9`); human review & sign-off pending |
 
 Review artifacts under `docs/reviews/` were removed in the v0.1 cleanup, so the `Gating review` column
 names the review (model, date, findings) and the triage itself lives in the linked `DECISIONS.md`.
