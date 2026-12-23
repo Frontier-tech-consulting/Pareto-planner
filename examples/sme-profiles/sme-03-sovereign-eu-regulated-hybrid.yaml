@@ -1,0 +1,89 @@
+# SME Profile 03 — Sovereign Regulated EU SME (Healthcare / FinTech Compliance Assistant)
+#
+# Archetype: ~120-person European regulated SME subject to GDPR / HIPAA / DORA data-residency
+# mandates (Mistral + Red Hat AI air-gapped vLLM pattern). Zero external API egress:
+#   - Edge:  40x Apple M4 Pro workstations run local PII redaction and first-draft generation.
+#   - Cloud: Air-gapped on-premise sovereign CapEx rack (H100-SXM + AMD MI300X) serving open-weight
+#     FP8 models (e.g., Ministral / Mistral / Qwen) over internal LAN.
+#   - Data:  Local host dlt -> DuckDB compliance corpus.
+kind: hybrid
+name: sme-03-sovereign-eu-regulated-hybrid
+description: >-
+  Sovereign EU regulated SME: 40x Apple M4 Pro workstations (local PII redaction) -> internal WAN
+  -> on-prem H100-SXM + AMD MI300X sovereign rack with local dlt DuckDB corpus.
+
+edge_tier:
+  name: clinician-analyst-m4pro-fleet
+  cost:
+    model: sovereign_capex
+    capex_usd: 112000.0        # 40x Apple M4 Pro workstations (~$2,800), 36-month amortization
+    amortization_months: 36
+    power_kw: 2.8
+    pue: 1.0
+    electricity_usd_per_kwh: 0.22
+    utilization_pct: 35.0
+  devices:
+    - target: apple/m4-pro
+      count: 40
+      runtime: litert-lm
+      backend: gpu
+      is_exact_target: true
+      numerics:
+        weight_dtype: fp16
+        activation_dtype: fp16
+        accumulator_dtype: fp32
+        kv_cache_dtype: fp16
+        quant_method: none
+
+cloud_tier:
+  name: sovereign-onprem-eu-rack
+  cost:
+    model: sovereign_capex
+    capex_usd: 780000.0        # 1x 8xH100-SXM + 1x 8xMI300X on-prem sovereign rack, modelled
+    amortization_months: 48
+    power_kw: 13.5
+    pue: 1.3
+    electricity_usd_per_kwh: 0.22
+    utilization_pct: 65.0
+  nodes:
+    - target: nvidia/hopper-h100-sxm
+      count: 1
+      gpus_per_node: 8
+      tp_degree: 4
+      engine: vllm
+      quant: fp8-e4m3
+    - target: amd/cdna3-mi300x
+      count: 1
+      gpus_per_node: 8
+      tp_degree: 4
+      engine: vllm
+      quant: fp8-e4m3
+  network:
+    intra: nvlink
+    inter: rdma-200g
+
+data_plane:
+  name: sovereign-duckdb-dlt
+  engine: dlt
+  vcpu_count: 16
+  ram_gb: 128.0
+  nvme_gb: 2000.0
+  throughput_rows_s: 20000.0
+  throughput_mb_s: 160.0
+  ram_transfer_gbps: 40.0
+  nvme_transfer_gbps: 5.0
+  provenance: modelled
+  pipelines:
+    - engine: dlt
+      source_kind: iterable
+      sink_kind: duckdb
+      table_name: compliance_docs_512
+      file_format: insert_values
+      write_disposition: replace
+      provenance: modelled
+
+wan_link:
+  wan_rtt_ms: 12.0             # Internal campus / sovereign VPN hop
+  wan_transfer_gbps: 1.0
+  wan_usd_per_gb: 0.0          # Zero cloud egress fee on sovereign LAN
+  provenance: modelled

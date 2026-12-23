@@ -1,0 +1,55 @@
+# SME Profile 04 — Offline-First Field Engineering & Local Dev Tooling SME
+#
+# Archetype: ~25-person industrial inspection & developer-tooling SME whose engineers work in
+# air-gapped facilities, factories, and flights with zero cloud dependency.
+#   - Edge-only fleet: Apple M4 Max (workstation lead), M4 Pro (engineers), and A18 Pro (field
+#     handhelds), all running local unified-memory KV caches with zero marginal cloud OpEx.
+kind: edge
+name: sme-04-offline-edge-first-field-ops
+description: >-
+  Offline-first field & developer SME: 10x Apple M4 Max + 20x Apple M4 Pro + 50x Apple A18 Pro
+  running local unified-memory inference with zero cloud OpEx.
+
+devices:
+  - target: apple/m4-max
+    count: 10
+    runtime: litert-lm
+    backend: gpu
+    is_exact_target: true
+    numerics:
+      weight_dtype: fp16
+      activation_dtype: fp16
+      accumulator_dtype: fp32
+      kv_cache_dtype: fp16
+      quant_method: none
+  - target: apple/m4-pro
+    count: 20
+    runtime: litert-lm
+    backend: gpu
+    is_exact_target: true
+    numerics:
+      weight_dtype: fp16
+      activation_dtype: fp16
+      accumulator_dtype: fp32
+      kv_cache_dtype: fp16
+      quant_method: none
+  - target: apple/a18-pro
+    count: 50
+    runtime: litert-lm
+    backend: gpu
+    is_exact_target: true
+    numerics:
+      weight_dtype: fp16
+      activation_dtype: fp16
+      accumulator_dtype: fp32
+      kv_cache_dtype: fp16
+      quant_method: none
+
+cost:
+  model: sovereign_capex
+  capex_usd: 152000.0          # 10x $4,000 + 20x $2,800 + 50x $1,120, 36-month amortization
+  amortization_months: 36
+  power_kw: 2.6
+  pue: 1.0
+  electricity_usd_per_kwh: 0.14
+  utilization_pct: 30.0

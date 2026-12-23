@@ -1,0 +1,93 @@
+# SME Profile 01 — Frontier AI-Native SME (B2B Legal & Financial Document Copilot)
+#
+# Archetype: ~50-person AI-native B2B SaaS serving strict <250 ms TTFT SLOs over large legal/SEC
+# corpora. Uses latest-generation SOTA accelerators on both cloud and edge:
+#   - Cloud: PD-disaggregated Blackwell B200 (decode) + AMD MI355X (prefill) over RDMA-200G,
+#     mirroring AWS llm-d / NVIDIA Dynamo NIXL point-to-point KV-cache transfer and MIST
+#     (arXiv:2504.09775) cross-vendor PD splits.
+#   - Edge:  80x Snapdragon 8 Gen 3 handsets (QNN HTP w8/int8) handling local draft & redaction.
+#   - Data:  dlt Parquet contextual-RAG ingestion (Anthropic Contextual Retrieval + Prompt Caching).
+kind: hybrid
+name: sme-01-sota-disaggregated-edge-cloud
+description: >-
+  Frontier AI-native SME: 80x Snapdragon 8 Gen 3 edge NPU fleet -> WAN -> RDMA-200G
+  PD-disaggregated Blackwell B200 + AMD MI355X cloud pool with dlt Parquet RAG data plane.
+
+edge_tier:
+  name: snapdragon-8gen3-enterprise-fleet
+  cost:
+    model: sovereign_capex
+    capex_usd: 72000.0         # 80x flagship handsets (~$900), 24-month amortization, modelled
+    amortization_months: 24
+    power_kw: 0.45
+    pue: 1.0
+    electricity_usd_per_kwh: 0.14
+    utilization_pct: 45.0
+  devices:
+    - target: qualcomm/snapdragon-8gen3-adreno-750
+      count: 80
+      runtime: qai-hub
+      device_kind: proxy
+      is_exact_target: false
+      numerics:
+        weight_dtype: w8
+        weight_granularity: per_channel
+        weight_symmetric: true
+        activation_dtype: int8
+        accumulator_dtype: int32
+        kv_cache_dtype: int8
+        quant_method: vendor
+
+cloud_tier:
+  name: sota-pd-disaggregated-pool
+  cost:
+    model: sovereign_capex
+    capex_usd: 1150000.0       # 1x 8xB200 decode node + 1x 8xMI355X prefill node, modelled
+    amortization_months: 36
+    power_kw: 18.5
+    pue: 1.25
+    electricity_usd_per_kwh: 0.14
+    utilization_pct: 72.0
+  nodes:
+    - target: amd/cdna4-mi355x
+      count: 1
+      gpus_per_node: 8
+      tp_degree: 4
+      engine: vllm
+      quant: fp8-e4m3
+    - target: nvidia/blackwell-b200
+      count: 1
+      gpus_per_node: 8
+      tp_degree: 4
+      engine: vllm
+      quant: fp8-e4m3
+  network:
+    intra: nvlink
+    inter: rdma-200g
+
+data_plane:
+  name: contextual-rag-dlt
+  engine: dlt
+  vcpu_count: 32
+  ram_gb: 128.0
+  nvme_gb: 4000.0
+  throughput_rows_s: 45000.0
+  throughput_mb_s: 320.0
+  ram_transfer_gbps: 50.0
+  nvme_transfer_gbps: 7.0
+  provenance: modelled
+  pipelines:
+    - engine: dlt
+      source_kind: iterable
+      sink_kind: filesystem
+      sink_ref: s3://sme01-rag-lake/contextual-chunks
+      table_name: legal_contextual_chunks
+      file_format: parquet
+      write_disposition: append
+      provenance: modelled
+
+wan_link:
+  wan_rtt_ms: 45.0
+  wan_transfer_gbps: 0.25
+  wan_usd_per_gb: 0.09
+  provenance: modelled
