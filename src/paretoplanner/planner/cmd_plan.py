@@ -1,13 +1,26 @@
-"""``paretoplanner plan`` — the frontier, optionally computed from an environment in-process.
+"""``paretoplanner plan`` — turn workload/environment YAML and evidence into a Pareto frontier dossier.
 
-`plan` answers "which configuration wins, given the evidence I have". `--environment` extends that to "…given
-the evidence I have **plus** a projection of this environment", by running the same simulator `simulate` runs
-and merging the result with the store. The merge is by record id, so re-running is idempotent and a simulated
-record can never shadow a measured one: on a duplicate id the measured record wins.
+End-to-end use case:
+    Given a user's **workload YAML** (token lengths, concurrency, SLO constraints), an
+    **evidence store** (measured runs from GPUs, edge NPUs, and host-CPU ETL pipelines), and an
+    optional **environment YAML** (projected hardware fleet), this module produces one auditable
+    decision dossier containing:
 
-The gate is the point of the command: a recommendation built on any non-measured point is refused unless
-`--allow-modelled` says so, and the refusal names how many points were modelled. That is asserted both ways in
-the tests.
+    1. **Pareto frontier evaluation (`measured_frontier` vs. `modelled_frontier`):**
+       Ranks ``scope="serving_e2e"`` configurations across cost (USD/1M tokens), latency
+       (p95 ms), and quality. When ``--environment`` is supplied, simulated projections are
+       merged by record ID so a real measurement can never be overwritten by a simulation.
+    2. **Data ETL & Amdahl ceiling (`data_etl_amdahl`):**
+       Keeps ``scope="data_etl"`` host ingestion records out of the serving Pareto frontier
+       while pairing their millisecond wall time against the frontier's serving latency to
+       compute the exact ETL share of pipeline time and the infinite accelerator speedup cap.
+    3. **Compiled Pipeline IR & MLIR verification (`pipeline_ir` + `pipeline_latency_breakdown`):**
+       Compiles the workload or user-supplied stages into the ``pipeline`` MLIR dialect,
+       verifies every port contract and topology invariant, and breaks down host-vs-accelerator
+       milliseconds. Defective graphs are refused before any dossier is written.
+    4. **Provenance honesty gate:**
+       Refuses to recommend any configuration backed by modelled/projected points unless the
+       caller explicitly opts in with ``--allow-modelled``.
 """
 
 from __future__ import annotations
@@ -27,6 +40,7 @@ from paretoplanner.pipeline import (
     MLIR_SDK_AVAILABLE,
     ConversionRegistry,
     ConversionTarget,
+    DataStageTimings,
     PipelineStageIR,
     TopologyError,
     compile_workload,
@@ -383,6 +397,272 @@ def _point(point: Any) -> dict[str, Any]:
     }
 
 
+class DataEtlRecordSummary(BaseModel):
+    """Single ``scope="data_etl"`` timing entry projected into the dossier.
+
+    Attributes:
+        record_id: Evidence record identifier (``None`` for direct ``DataStageTimings`` input).
+        engine: Data-plane engine key (for example, ``"dlt"`` or ``"mock"``).
+        table_name: Destination table name, if declared.
+        extract_ms: Extract duration in milliseconds, or ``None`` if not broken out.
+        normalize_ms: Normalize duration in milliseconds, or ``None`` if not broken out.
+        load_ms: Load duration in milliseconds, or ``None`` if not broken out.
+        total_ms: End-to-end ETL wall time in milliseconds.
+        rows_per_s: Sustained throughput in rows/s, if recorded.
+        mb_per_s: Sustained throughput in decimal MB/s, if recorded.
+        cpu_cost_usd: Host CPU cost in USD, or ``None`` when unpriced.
+        provenance: Trust label (:class:`EvidenceStatus` value) for this ETL run.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    record_id: str | None = None
+    engine: str = Field(min_length=1)
+    table_name: str | None = None
+    extract_ms: float | None = Field(default=None, ge=0.0)
+    normalize_ms: float | None = Field(default=None, ge=0.0)
+    load_ms: float | None = Field(default=None, ge=0.0)
+    total_ms: float = Field(gt=0.0)
+    rows_per_s: float | None = Field(default=None, ge=0.0)
+    mb_per_s: float | None = Field(default=None, ge=0.0)
+    cpu_cost_usd: float | None = Field(default=None, ge=0.0)
+    provenance: str = Field(min_length=1)
+
+
+class DataEtlAmdahlSummary(BaseModel):
+    """Amdahl ETL share of end-to-end pipeline time emitted in the dossier (ticket #8).
+
+    Pairs host-side ``scope="data_etl"`` wall time with the serving p95 latency from the
+    frontier to compute the ETL share and the infinite accelerator speedup ceiling
+    (``1 / etl_share``). Preserves honesty: when no feasible serving point is available,
+    ``serving_p95_ms``, ``etl_share_pct``, and ``infinite_accelerator_speedup_cap`` stay
+    ``None`` instead of inventing a serving latency.
+
+    Attributes:
+        etl_total_ms: Sum of ETL wall times in milliseconds across included ``data_etl`` entries.
+        extract_ms: Sum of extract durations in ms when every entry reports it, else ``None``.
+        normalize_ms: Sum of normalize durations in ms when every entry reports it, else ``None``.
+        load_ms: Sum of load durations in ms when every entry reports it, else ``None``.
+        serving_p95_ms: Reference serving p95 latency in ms from the frontier, or ``None``.
+        serving_record_id: Evidence record ID supplying ``serving_p95_ms``, or ``None``.
+        total_pipeline_ms: ``etl_total_ms + serving_p95_ms`` when both are present, else ``None``.
+        etl_share_pct: Percentage of ``total_pipeline_ms`` spent in ETL, or ``None``.
+        serving_share_pct: Percentage of ``total_pipeline_ms`` spent in serving, or ``None``.
+        infinite_accelerator_speedup_cap: Amdahl ceiling ``1 / (1 - serving_share)`` when
+            accelerating the serving stage to infinity, or ``None``.
+        amdahl_ceiling: Full :func:`amdahl_ceiling` payload for ``{"data_etl", "serving"}``.
+        provenance: Weakest :class:`EvidenceStatus` across ETL and serving inputs.
+        records: Individual ``data_etl`` entries contributing to ``etl_total_ms``.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    etl_total_ms: float = Field(gt=0.0)
+    extract_ms: float | None = Field(default=None, ge=0.0)
+    normalize_ms: float | None = Field(default=None, ge=0.0)
+    load_ms: float | None = Field(default=None, ge=0.0)
+    serving_p95_ms: float | None = Field(default=None, gt=0.0)
+    serving_record_id: str | None = None
+    total_pipeline_ms: float | None = Field(default=None, gt=0.0)
+    etl_share_pct: float | None = Field(default=None, ge=0.0, le=100.0)
+    serving_share_pct: float | None = Field(default=None, ge=0.0, le=100.0)
+    infinite_accelerator_speedup_cap: float | None = Field(default=None, ge=1.0)
+    amdahl_ceiling: dict[str, Any] | None = None
+    provenance: str = Field(min_length=1)
+    records: tuple[DataEtlRecordSummary, ...]
+
+
+def _extract_etl_record_summary(record: EvidenceRecord) -> DataEtlRecordSummary | None:
+    """Project one ``scope='data_etl'`` :class:`EvidenceRecord` into timing fields."""
+    etl_cfg = record.config.get("data_etl") if isinstance(record.config, Mapping) else None
+    cfg = etl_cfg if isinstance(etl_cfg, Mapping) else {}
+    raw_total = cfg.get("total_ms")
+    if raw_total is None:
+        raw_total = record.metrics.cold_start_ms
+    if raw_total is None or float(raw_total) <= 0.0:
+        return None
+    return DataEtlRecordSummary(
+        record_id=record.id,
+        engine=str(cfg.get("engine") or "data_etl"),
+        table_name=str(cfg["table_name"]) if cfg.get("table_name") else None,
+        extract_ms=float(cfg["extract_ms"]) if cfg.get("extract_ms") is not None else None,
+        normalize_ms=float(cfg["normalize_ms"]) if cfg.get("normalize_ms") is not None else None,
+        load_ms=float(cfg["load_ms"]) if cfg.get("load_ms") is not None else None,
+        total_ms=round(float(raw_total), 6),
+        rows_per_s=float(cfg["rows_per_s"]) if cfg.get("rows_per_s") is not None else None,
+        mb_per_s=float(cfg["mb_per_s"]) if cfg.get("mb_per_s") is not None else None,
+        cpu_cost_usd=float(cfg["cpu_cost_usd"]) if cfg.get("cpu_cost_usd") is not None else None,
+        provenance=record.provenance.value,
+    )
+
+
+def _select_serving_reference(
+    dossier: Any | None,
+    records: Sequence[EvidenceRecord] = (),
+) -> tuple[float | None, str | None, EvidenceStatus | None]:
+    """Select the reference serving latency from a dossier or measured serving records.
+
+    Preference order (never invents a latency):
+        1. ``dossier.recommendation`` (feasible frontier winner).
+        2. Lowest-latency point on ``dossier.measured_frontier``, then ``modelled_frontier``.
+        3. Lowest-latency ``scope="serving_e2e"`` record carrying ``metrics.ttft_p95_ms`` or
+           ``metrics.graph_exec_ms`` (preferring ``measured`` over lower-trust records).
+    """
+    if dossier is not None:
+        rec = getattr(dossier, "recommendation", None)
+        if rec is not None and getattr(rec, "latency_p95_ms", None):
+            return float(rec.latency_p95_ms), rec.record_id, EvidenceStatus(rec.provenance)
+        for attr in ("measured_frontier", "modelled_frontier"):
+            frontier = getattr(dossier, attr, None) or ()
+            if frontier:
+                fastest = min(frontier, key=lambda pt: pt.latency_p95_ms)
+                if fastest.latency_p95_ms > 0.0:
+                    return (
+                        float(fastest.latency_p95_ms),
+                        fastest.record_id,
+                        EvidenceStatus(fastest.provenance),
+                    )
+
+    candidates: list[tuple[int, float, str, EvidenceStatus]] = []
+    for record in records:
+        if record.scope != "serving_e2e":
+            continue
+        latency = record.metrics.ttft_p95_ms
+        if latency is None or latency <= 0.0:
+            latency = record.metrics.graph_exec_ms
+        if latency is None or latency <= 0.0:
+            continue
+        # Prefer measured (rank 0) over lower-trust statuses.
+        trust_rank = 0 if record.provenance is EvidenceStatus.MEASURED else 1
+        candidates.append((trust_rank, float(latency), record.id, record.provenance))
+    if candidates:
+        candidates.sort(key=lambda item: (item[0], item[1]))
+        _, lat, rec_id, prov = candidates[0]
+        return lat, rec_id, prov
+    return None, None, None
+
+
+def build_data_etl_amdahl_section(
+    records: Sequence[EvidenceRecord],
+    *,
+    dossier: Any | None = None,
+    data_timings: DataStageTimings | None = None,
+    serving_ms: float | None = None,
+    optimized_speedup: float = 2.0,
+) -> dict[str, Any] | None:
+    """Compute the ETL share of end-to-end pipeline time and its Amdahl ceiling.
+
+    Args:
+        records: All evidence records considered by ``plan`` (may contain ``scope="data_etl"``).
+        dossier: Computed plan dossier supplying the serving reference latency when
+            ``serving_ms`` is not passed explicitly.
+        data_timings: Optional direct :class:`DataStageTimings` to include alongside (or
+            instead of) ``scope="data_etl"`` evidence records.
+        serving_ms: Optional explicit serving latency in milliseconds.
+        optimized_speedup: Hypothetical accelerator speedup factor passed to
+            :func:`amdahl_ceiling` for the serving component (must exceed ``1.0``).
+
+    Returns:
+        Serialized :class:`DataEtlAmdahlSummary` dict, or ``None`` when no ``data_etl``
+        timings exist.
+    """
+    entries: list[DataEtlRecordSummary] = []
+    trust_inputs: list[EvidenceStatus] = []
+
+    if data_timings is not None and data_timings.total_ms > 0.0:
+        entries.append(
+            DataEtlRecordSummary(
+                record_id=None,
+                engine="data_stage_timings",
+                extract_ms=round(data_timings.extract_ms, 6),
+                normalize_ms=round(data_timings.normalize_ms, 6),
+                load_ms=round(data_timings.load_ms, 6),
+                total_ms=round(data_timings.total_ms, 6),
+                rows_per_s=round(data_timings.rows_per_s, 6),
+                mb_per_s=round(data_timings.mb_per_s, 6),
+                cpu_cost_usd=data_timings.cpu_cost_usd,
+                provenance=data_timings.provenance.value,
+            )
+        )
+        trust_inputs.append(data_timings.provenance)
+
+    for record in records:
+        if record.scope != "data_etl":
+            continue
+        summary = _extract_etl_record_summary(record)
+        if summary is not None:
+            entries.append(summary)
+            trust_inputs.append(record.provenance)
+
+    if not entries:
+        return None
+
+    etl_total_ms = round(sum(e.total_ms for e in entries), 6)
+    extract_ms = (
+        round(sum(e.extract_ms for e in entries if e.extract_ms is not None), 6)
+        if all(e.extract_ms is not None for e in entries)
+        else None
+    )
+    normalize_ms = (
+        round(sum(e.normalize_ms for e in entries if e.normalize_ms is not None), 6)
+        if all(e.normalize_ms is not None for e in entries)
+        else None
+    )
+    load_ms = (
+        round(sum(e.load_ms for e in entries if e.load_ms is not None), 6)
+        if all(e.load_ms is not None for e in entries)
+        else None
+    )
+
+    if serving_ms is not None and serving_ms > 0.0:
+        resolved_serving_ms: float | None = round(float(serving_ms), 6)
+        serving_record_id: str | None = None
+        serving_prov: EvidenceStatus | None = None
+    else:
+        resolved_serving_ms, serving_record_id, serving_prov = _select_serving_reference(
+            dossier, records
+        )
+        if resolved_serving_ms is not None:
+            resolved_serving_ms = round(resolved_serving_ms, 6)
+        if serving_prov is not None:
+            trust_inputs.append(serving_prov)
+
+    total_pipeline_ms: float | None = None
+    etl_share_pct: float | None = None
+    serving_share_pct: float | None = None
+    infinite_cap: float | None = None
+    ceiling_payload: dict[str, Any] | None = None
+
+    if resolved_serving_ms is not None and resolved_serving_ms > 0.0:
+        total_pipeline_ms = round(etl_total_ms + resolved_serving_ms, 6)
+        etl_share_pct = round(100.0 * etl_total_ms / total_pipeline_ms, 2)
+        serving_share_pct = round(100.0 * resolved_serving_ms / total_pipeline_ms, 2)
+        ceiling_payload = amdahl_ceiling(
+            {"data_etl": etl_total_ms, "serving": resolved_serving_ms},
+            "serving",
+            optimized_speedup,
+        )
+        infinite_cap = float(ceiling_payload["infinite_speedup_cap"])
+
+    overall_prov = min_trust(*trust_inputs)
+    result = DataEtlAmdahlSummary(
+        etl_total_ms=etl_total_ms,
+        extract_ms=extract_ms,
+        normalize_ms=normalize_ms,
+        load_ms=load_ms,
+        serving_p95_ms=resolved_serving_ms,
+        serving_record_id=serving_record_id,
+        total_pipeline_ms=total_pipeline_ms,
+        etl_share_pct=etl_share_pct,
+        serving_share_pct=serving_share_pct,
+        infinite_accelerator_speedup_cap=infinite_cap,
+        amdahl_ceiling=ceiling_payload,
+        provenance=overall_prov.value,
+        records=tuple(entries),
+    )
+    return result.model_dump(mode="json")
+
+
 def build_document(
     *,
     workload_name: str,
@@ -394,12 +674,16 @@ def build_document(
     workload: WorkloadSpec | None = None,
     lowering_target: ConversionTarget | None = None,
     registry: ConversionRegistry | None = None,
+    data_timings: DataStageTimings | None = None,
+    etl_serving_speedup: float = 2.0,
 ) -> dict[str, Any]:
     """Assemble the dossier document that ``--out``, ``--plot`` and ``--render`` all consume.
 
     When ``pipeline_ir`` (or ``workload``) is supplied, validates the IR and attaches
     ``pipeline_ir`` and ``pipeline_latency_breakdown``. Any defective IR refuses emission with its
     named :class:`~paretoplanner.pipeline.errors.PipelineIRError` or ``ValidationError``.
+    When ``records`` contain ``scope="data_etl"`` entries (or ``data_timings`` is supplied),
+    attaches ``data_etl_amdahl`` with the ETL share of total pipeline time and its Amdahl ceiling.
     """
     document: dict[str, Any] = {
         "workload": workload_name,
@@ -419,6 +703,15 @@ def build_document(
         document["amdahl_ceiling"] = amdahl
     if environment_name:
         document["environment"] = environment_name
+
+    data_etl_amdahl = build_data_etl_amdahl_section(
+        records,
+        dossier=dossier,
+        data_timings=data_timings,
+        optimized_speedup=etl_serving_speedup,
+    )
+    if data_etl_amdahl is not None:
+        document["data_etl_amdahl"] = data_etl_amdahl
 
     resolved_stages: Sequence[PipelineStageIR | Mapping[str, Any]] | None = pipeline_ir
     if resolved_stages is None and workload is not None:
@@ -591,10 +884,13 @@ def render_plan(argv: Any) -> ExitCode:
 
 
 __all__ = [
+    "DataEtlAmdahlSummary",
+    "DataEtlRecordSummary",
     "HostVsAcceleratorBreakdown",
     "PipelineEdgeDoc",
     "PipelineIRDossier",
     "StageTimingEntry",
+    "build_data_etl_amdahl_section",
     "build_document",
     "build_pipeline_ir_section",
     "merge_records",
