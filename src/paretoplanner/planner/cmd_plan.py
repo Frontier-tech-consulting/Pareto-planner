@@ -53,6 +53,7 @@ from paretoplanner.pipeline import (
 from paretoplanner.planner.cli_support import CliError, ExitCode
 from paretoplanner.planner.core import PlannerConstraints, amdahl_ceiling, build_plan_dossier
 from paretoplanner.planner.render import plot_frontier_svg, render_dossier_markdown
+from paretoplanner.ports import AdapterRegistry, default_registry
 from paretoplanner.simulate.engine import simulate
 from paretoplanner.standards import StageBound
 from paretoplanner.workload import WorkloadSpec
@@ -740,6 +741,9 @@ def run_plan(
     out_path: str | None = None,
     plot_path: str | None = None,
     render_path: str | None = None,
+    render_targets: Sequence[str] = (),
+    render_dir: str | None = None,
+    registry: AdapterRegistry | None = None,
     workload_loader: Callable[[str], WorkloadSpec] = WorkloadSpec.from_yaml,
     store_factory: Callable[[str], EvidenceStore] = EvidenceStore,
     env_loader: Callable[[str], Environment] = load_environment,
@@ -840,6 +844,18 @@ def run_plan(
     if render_path:
         written = render_dossier_markdown(document, render_path)
         print(f"memo written: {written}", file=stream)
+    if render_targets:
+        active_registry = registry or default_registry()
+        base_dir = Path(render_dir) if render_dir else (Path(out_path).parent if out_path else Path("."))
+        for target_name in render_targets:
+            renderer = active_registry.resolve("cluster", target_name)
+            files = dict(renderer.render(document))
+            target_dir = base_dir / target_name
+            target_dir.mkdir(parents=True, exist_ok=True)
+            for filename, content in files.items():
+                dest = target_dir / filename
+                dest.write_text(content, encoding="utf-8")
+                print(f"manifest written: {dest}", file=stream)
 
     modelled = len(document["modelled_frontier"])
     if dossier.recommendation is None and dossier.recommendation_reason:
@@ -880,6 +896,8 @@ def render_plan(argv: Any) -> ExitCode:
         out_path=argv.out,
         plot_path=argv.plot,
         render_path=argv.render,
+        render_targets=tuple(getattr(argv, "render_targets", ()) or ()),
+        render_dir=getattr(argv, "render_dir", None),
     )
 
 
