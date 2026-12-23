@@ -508,3 +508,20 @@ which point the comparison becomes evidence rather than algebra.
 *Delete the comparison entirely* (the inversion property is still worth pinning — it catches an arithmetic
 regression in `blocks_per_gpu`). *Loosen the tolerance so the naive estimate passes* (fitting the model to the
 wrong input is the failure mode this repository exists to prevent).
+
+## 2026-12-17 — S3.2 `scope="data_etl"` and `DltPipelineAdapter` step-by-step measurement
+
+**Decision.** Add `"data_etl"` to `paretoplanner.evidence.Scope`, exclude non-`serving_e2e` records from
+`planner.core.compute_frontier()`, and implement `DltPipelineAdapter` + `MockDataAdapter` behind
+`DataPipelinePort` (`pipeline/data_adapters.py`), delegating directly to `dlt.Pipeline.extract()`,
+`.normalize()`, and `.load()` (`ExtractInfo`, `NormalizeInfo`, `LoadInfo`) with millisecond boundary
+conversion and bare-install `DataPipelineExtraError("missing_extra", extra="data")`.
+
+**Why.** `dlt` ingestion and chunking belong to Amdahl's host-side wall time (`layer="L1"`,
+`scope="data_etl"`), never to a `serving_e2e` Pareto frontier. Calling `dlt`'s three step methods
+preserves per-phase timings (`extract_ms`, `normalize_ms`, `load_ms`) and `NormalizerBypass` telemetry
+while keeping `[data]` strictly optional.
+
+**Alternatives rejected.** *Pool `data_etl` records into `compute_frontier()`* (an ETL job's MB/s and
+CPU cost are not serving tokens/s or TTFT). *Wrap only `dlt.pipeline.run()`* (loses per-phase
+`extract`/`normalize`/`load` breakdown required by `DataPipelinePort`).

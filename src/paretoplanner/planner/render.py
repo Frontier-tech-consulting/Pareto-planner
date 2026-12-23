@@ -1,13 +1,15 @@
-"""Presentation for a plan: an SVG frontier and a Markdown memo, both from the dossier alone.
+"""Render a Pareto frontier dossier into an SVG scatter plot and a Markdown review memo.
 
-Two rules shape this module:
+Consumes the JSON dossier emitted by :mod:`paretoplanner.planner.cmd_plan` and turns it into
+two human-readable artifacts with zero external plotting dependencies:
 
-* **No new dependency.** The dossier is already the artifact; a plot is a projection of it, so the SVG is
-  written with ``xml.etree`` rather than pulling a plotting library into `planner/` (Spec 13's L2 surface).
-  Ticket #12 is where richer plots live; this is the honest minimum that a reviewer can open.
-* **Provenance is visible.** Measured and modelled points are drawn differently and labelled in the legend. A
-  chart that hides which points are projections is exactly the kind of figure this repository exists to
-  prevent.
+* **SVG Pareto frontier (`plot_frontier_svg`):** Plots cost (USD/1M tokens) against p95 latency
+  (ms), drawing ``measured`` points solid and ``modelled`` / ``vendor_claim`` points hollow so a
+  reviewer can tell real hardware measurements from projections at a glance.
+* **Markdown decision memo (`render_dossier_markdown`):** Summarizes the winning recommendation,
+  the measured and modelled Pareto frontiers, the **Data ETL & Amdahl ceiling** (ETL share of
+  total pipeline time and infinite accelerator speedup cap), and the compiled **Pipeline IR**
+  (MLIR ``pipeline`` dialect stage breakdown).
 """
 
 from __future__ import annotations
@@ -225,6 +227,50 @@ def render_dossier_markdown(payload: dict[str, Any], destination: str | Path) ->
             ]
         else:
             lines.append("_none_")
+        lines.append("")
+
+    data_etl = payload.get("data_etl_amdahl")
+    if data_etl:
+        lines += [
+            "## Data ETL & Amdahl ceiling",
+            "",
+            f"- ETL total ms: **{data_etl.get('etl_total_ms')}** "
+            f"(extract: {data_etl.get('extract_ms')}, "
+            f"normalize: {data_etl.get('normalize_ms')}, "
+            f"load: {data_etl.get('load_ms')})",
+        ]
+        if data_etl.get("serving_p95_ms") is not None:
+            ref_tag = (
+                f" (ref: `{data_etl['serving_record_id']}`)"
+                if data_etl.get("serving_record_id")
+                else ""
+            )
+            lines += [
+                f"- serving p95 ms: **{data_etl.get('serving_p95_ms')}**{ref_tag} | "
+                f"total pipeline ms: **{data_etl.get('total_pipeline_ms')}**",
+                f"- ETL share of total pipeline time: **{data_etl.get('etl_share_pct')}%** "
+                f"(serving share: {data_etl.get('serving_share_pct')}%)",
+                f"- infinite accelerator speedup cap: "
+                f"**{data_etl.get('infinite_accelerator_speedup_cap')}x** "
+                f"(provenance: {data_etl.get('provenance')})",
+            ]
+        else:
+            lines += [
+                f"- serving p95 ms: _unrecorded_ (provenance: {data_etl.get('provenance')})",
+            ]
+        etl_records = data_etl.get("records") or ()
+        if etl_records:
+            lines += [
+                "",
+                "| engine | table | total ms | rows/s | MB/s | provenance |",
+                "|---|---|---|---|---|---|",
+            ]
+            lines += [
+                f"| `{row.get('engine')}` | {row.get('table_name') or '-'} | "
+                f"{row.get('total_ms')} | {row.get('rows_per_s')} | "
+                f"{row.get('mb_per_s')} | {row.get('provenance')} |"
+                for row in etl_records
+            ]
         lines.append("")
 
     pipeline_ir = payload.get("pipeline_ir")
