@@ -70,6 +70,11 @@ from paretoplanner.pipeline.errors import (
     reason_of,
     vendor_bases,
 )
+from paretoplanner.pipeline.facade import (
+    PipelineRequest,
+    PipelineResult,
+    evaluate_pipeline,
+)
 from paretoplanner.pipeline.ir import (
     PYTREE_PORT_TABLE,
     Arbitration,
@@ -150,6 +155,8 @@ __all__ = [
     "PipelineLoweringPass",
     "PipelineNodeMeta",
     "PipelineOperand",
+    "PipelineRequest",
+    "PipelineResult",
     "PipelineStageIR",
     "PipelineValueMeta",
     "PortArity",
@@ -166,6 +173,8 @@ __all__ = [
     "VendorException",
     "classify",
     "compile_workload",
+    "data_result_to_evidence_record",
+    "evaluate_pipeline",
     "format_mlir_op",
     "imported",
     "imported_vendors",
@@ -177,7 +186,6 @@ __all__ = [
     "port_kind_for",
     "port_kind_for_pytree",
     "print_mlir_module",
-    "data_result_to_evidence_record",
     "reason_of",
     "run_data_pipeline",
     "to_mlir_module",
