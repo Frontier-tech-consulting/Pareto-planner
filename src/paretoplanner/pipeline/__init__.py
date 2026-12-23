@@ -139,6 +139,7 @@ __all__ = [
     "FederationError",
     "FederationMember",
     "FederationSpec",
+    "FrontierPointSummary",
     "LoadedDataset",
     "LoweredPipeline",
     "LoweredStage",
@@ -193,7 +194,9 @@ __all__ = [
     "verify_operation",
 ]
 
-_FACADE_EXPORTS = frozenset({"PipelineRequest", "PipelineResult", "evaluate_pipeline"})
+_FACADE_EXPORTS = frozenset(
+    {"FrontierPointSummary", "PipelineRequest", "PipelineResult", "evaluate_pipeline"}
+)
 
 
 def __getattr__(name: str) -> Any:

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from paretoplanner.dataplane.spec import CorpusSpec, PipelineSpec
 from paretoplanner.evidence import EvidenceStatus as E
@@ -28,6 +29,7 @@ from paretoplanner.pipeline import (
     DLT_AVAILABLE,
     DataPipelineContext,
     DltPipelineAdapter,
+    FrontierPointSummary,
     MockDataAdapter,
     PipelineRequest,
     PipelineResult,
@@ -108,13 +110,18 @@ def test_pipeline_request_and_result_typed_contract_with_di(tmp_path: Path) -> N
     )
 
     assert isinstance(res, PipelineResult)
+    assert isinstance(res.recommendation, FrontierPointSummary)
     # 1 call for data_adapter + 1 call for environment simulation.
     assert plane.calls == 2
     assert res.workload == "quickscale-rag"
     assert res.environment == "fleet-qualcomm-edge-cloud"
-    assert res.recommendation is not None
     assert res.data_etl_amdahl is not None
-    assert res.data_etl_amdahl["etl_total_ms"] == pytest.approx(30.0, abs=1e-4)
+    assert res.data_etl_amdahl.etl_total_ms == pytest.approx(30.0, abs=1e-4)
+    assert res.pipeline_ir is not None
+    assert res.pipeline_ir.dialect == "pipeline"
+    assert res.pipeline_latency_breakdown is not None
+    # Lossless JSON round-trip on the frozen PipelineResult contract.
+    assert PipelineResult.model_validate_json(res.model_dump_json()) == res
     assert set(res.rendered_targets) == {"k8s", "terraform", "custom-cluster"}
     assert "kind: Deployment" in res.rendered_targets["k8s"]["deployment.yaml"]
     assert "terraform {" in res.rendered_targets["terraform"]["main.tf"]
@@ -123,6 +130,20 @@ def test_pipeline_request_and_result_typed_contract_with_di(tmp_path: Path) -> N
     assert (tmp_path / "out" / "frontier.svg").is_file()
     assert (tmp_path / "out" / "k8s" / "deployment.yaml").is_file()
     assert (tmp_path / "out" / "terraform" / "main.tf").is_file()
+
+
+def test_pipeline_request_rejects_invalid_inputs_strictly() -> None:
+    """G-facade-contract: PipelineRequest enforces extra='forbid', valid layers, and unique targets."""
+    with pytest.raises(ValidationError):
+        PipelineRequest(workload="   ")
+    with pytest.raises(ValidationError):
+        PipelineRequest(workload=RAG_WORKLOAD, layer="L99")  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        PipelineRequest(workload=RAG_WORKLOAD, render_targets=("k8s", "k8s"))
+    with pytest.raises(ValidationError):
+        PipelineRequest(workload=RAG_WORKLOAD, render_targets=("",))
+    with pytest.raises(ValidationError):
+        PipelineRequest(workload=RAG_WORKLOAD, unknown_field=True)  # type: ignore[call-arg]
 
 
 # ------------------------------------------------------------------------------------------------
@@ -163,10 +184,10 @@ def test_measured_evidence_wins_and_keeps_provenance_partitions_separate(tmp_pat
         allow_modelled=False,
     )
     assert res.recommendation is not None
-    assert res.recommendation["record_id"] == measured.id
-    assert res.recommendation["provenance"] == E.MEASURED.value
-    assert {p["provenance"] for p in res.measured_frontier} == {E.MEASURED.value}
-    assert {p["provenance"] for p in res.modelled_frontier} == {E.MODELLED.value}
+    assert res.recommendation.record_id == measured.id
+    assert res.recommendation.provenance is E.MEASURED
+    assert {p.provenance for p in res.measured_frontier} == {E.MEASURED}
+    assert {p.provenance for p in res.modelled_frontier} == {E.MODELLED}
 
 
 # ------------------------------------------------------------------------------------------------
@@ -218,8 +239,10 @@ def test_permutation_a_dlt_rag_90gpu_rack(tmp_path: Path) -> None:
     assert "modelled_frontier" in res.dossier
     assert len(res.modelled_frontier) >= 1
     assert res.data_etl_amdahl is not None
-    assert 0.0 < res.data_etl_amdahl["etl_share_pct"] < 100.0
-    assert res.data_etl_amdahl["infinite_accelerator_speedup_cap"] > 1.0
+    assert res.data_etl_amdahl.etl_share_pct is not None
+    assert 0.0 < res.data_etl_amdahl.etl_share_pct < 100.0
+    assert res.data_etl_amdahl.infinite_accelerator_speedup_cap is not None
+    assert res.data_etl_amdahl.infinite_accelerator_speedup_cap > 1.0
 
 
 def test_permutation_b_s24_edge_to_l4_cloud(tmp_path: Path) -> None:
@@ -307,8 +330,9 @@ def test_cli_plan_reproduces_facade_render_targets(tmp_path: Path) -> None:
     assert rc == 0
     cli_doc = json.loads(cli_dossier.read_text(encoding="utf-8"))
     assert len(cli_doc["modelled_frontier"]) == len(facade_res.modelled_frontier)
+    assert facade_res.recommendation is not None
     assert cli_doc["recommendation"]["cost_usd_per_1m"] == (
-        facade_res.recommendation["cost_usd_per_1m"]
+        facade_res.recommendation.cost_usd_per_1m
     )
     assert (cli_dir / "k8s" / "deployment.yaml").is_file()
     assert (cli_dir / "terraform" / "main.tf").is_file()

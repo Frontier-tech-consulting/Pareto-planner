@@ -15,12 +15,12 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from paretoplanner.environments import Environment, load_environment
-from paretoplanner.evidence import EvidenceRecord, EvidenceStore
+from paretoplanner.evidence import EvidenceRecord, EvidenceStatus, EvidenceStore
 from paretoplanner.pipeline.data_adapters import (
     DataPipelineContext,
     DataPipelinePort,
@@ -28,6 +28,11 @@ from paretoplanner.pipeline.data_adapters import (
     run_data_pipeline,
 )
 from paretoplanner.pipeline.ir import PipelineStageIR
+from paretoplanner.planner.cmd_plan import (
+    DataEtlAmdahlSummary,
+    HostVsAcceleratorBreakdown,
+    PipelineIRDossier,
+)
 from paretoplanner.planner.core import PlannerConstraints, build_plan_dossier
 from paretoplanner.workload import WorkloadSpec
 
@@ -35,27 +40,54 @@ if TYPE_CHECKING:
     from paretoplanner.ports import AdapterRegistry, ExecutionPlane
 
 __all__ = [
+    "FrontierPointSummary",
     "PipelineRequest",
     "PipelineResult",
     "evaluate_pipeline",
 ]
 
+EvidenceLayer = Literal["L0", "L1", "L2", "L3", "L4", "X1"]
+
+
+class FrontierPointSummary(BaseModel):
+    """Typed Pareto frontier point returned inside :class:`PipelineResult`.
+
+    Attributes:
+        record_id: Evidence record identifier backing this operating point.
+        provenance: Trust tier (:class:`EvidenceStatus`) — ``measured`` vs ``modelled``.
+        bound: Dominating roofline bound (e.g., ``"memory"``, ``"compute"``), or ``None``.
+        quality: Evaluated quality score on the workload's quality axis.
+        cost_usd_per_1m: Cost in USD per 1M generated tokens.
+        latency_p95_ms: Serving p95 latency in milliseconds.
+        config: Hardware/runtime configuration metadata carried on the record.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    record_id: str = Field(min_length=1)
+    provenance: EvidenceStatus
+    bound: str | None = None
+    quality: float = Field(ge=0.0)
+    cost_usd_per_1m: float = Field(ge=0.0)
+    latency_p95_ms: float = Field(gt=0.0)
+    config: dict[str, Any] = Field(default_factory=dict)
+
 
 class PipelineRequest(BaseModel):
-    """Typed input contract for :func:`evaluate_pipeline`.
+    """Strict, typed input contract for :func:`evaluate_pipeline`.
 
     Attributes:
         workload: Path to a workload YAML or an already-validated :class:`WorkloadSpec`.
         environment: Optional path to an environment YAML or an :class:`Environment` model.
         evidence_store: Optional path to a JSONL evidence store containing measured records.
-        layer: Optional evidence layer filter (e.g., ``"L3"`` or ``"L4"``).
+        layer: Optional evidence layer filter (``"L0"``..``"L4"``, ``"X1"``).
         constraints: Optional :class:`PlannerConstraints` (TTFT ceiling, quality floor, budget).
         allow_modelled: When ``False`` (default), refuses any recommendation backed by modelled
             or simulated points and returns ``recommendation=None`` with an explicit reason.
         plot_dir: Optional directory where ``frontier.svg``, ``dossier.md``, and rendered
             cluster manifests are written.
-        render_targets: Cluster manifest targets resolved from ``AdapterRegistry`` (e.g.,
-            ``("k8s", "terraform")``).
+        render_targets: Unique non-empty cluster manifest targets resolved from
+            ``AdapterRegistry`` (e.g., ``("k8s", "terraform")``).
         amdahl: Optional pre-computed Amdahl ceiling dict (from ``amdahl_ceiling()``).
         data_source: Optional source payload passed to an injected ``data_adapter``.
         data_context: Optional :class:`DataPipelineContext` for the injected ``data_adapter``.
@@ -68,7 +100,7 @@ class PipelineRequest(BaseModel):
     workload: str | Path | WorkloadSpec
     environment: str | Path | Environment | None = None
     evidence_store: str | Path | None = None
-    layer: str | None = None
+    layer: EvidenceLayer | None = None
     constraints: PlannerConstraints | None = None
     allow_modelled: bool = False
     plot_dir: str | Path | None = None
@@ -78,40 +110,72 @@ class PipelineRequest(BaseModel):
     data_context: DataPipelineContext | None = None
     pipeline_ir: tuple[PipelineStageIR, ...] | None = None
 
+    @field_validator("workload")
+    @classmethod
+    def _validate_workload(cls, value: str | Path | WorkloadSpec) -> str | Path | WorkloadSpec:
+        if isinstance(value, str) and not value.strip():
+            raise ValueError("workload path must be non-empty")
+        return value
+
+    @field_validator("render_targets")
+    @classmethod
+    def _validate_render_targets(cls, targets: tuple[str, ...]) -> tuple[str, ...]:
+        seen: set[str] = set()
+        cleaned: list[str] = []
+        for target in targets:
+            name = target.strip()
+            if not name:
+                raise ValueError("render_targets entries must be non-empty strings")
+            if name in seen:
+                raise ValueError(f"duplicate render target {name!r}")
+            seen.add(name)
+            cleaned.append(name)
+        return tuple(cleaned)
+
 
 class PipelineResult(BaseModel):
-    """Frozen, JSON-serializable output returned by :func:`evaluate_pipeline`.
+    """Frozen, strictly typed, JSON-serializable output returned by :func:`evaluate_pipeline`.
 
     Attributes:
         workload: Workload name from the validated :class:`WorkloadSpec`.
         environment: Environment name when an environment was simulated, else ``None``.
-        dossier: Complete dossier dict matching ``cmd_plan.build_document()``.
-        recommendation: Winning frontier point dict, or ``None`` when refused/infeasible.
+        records_considered: Total evidence records evaluated across stored + simulated pools.
+        provenance_counts: Record count per :class:`EvidenceStatus` tier.
+        records_excluded: Map ``{record_id: reason}`` for records excluded from frontiers.
+        recommendation: Winning :class:`FrontierPointSummary`, or ``None`` when refused/infeasible.
         recommendation_reason: Human-readable explanation when ``recommendation`` is ``None``
             (or describing why a modelled winner was accepted).
         measured_frontier: Non-dominated ``measured`` serving points.
         modelled_frontier: Non-dominated ``modelled`` serving points.
-        data_etl_amdahl: ETL share of total pipeline time and infinite accelerator speedup cap,
+        data_etl_amdahl: Typed :class:`DataEtlAmdahlSummary` (ETL share & infinite speedup cap),
             or ``None`` when no ``scope="data_etl"`` records were present.
+        pipeline_ir: Typed :class:`PipelineIRDossier` (MLIR ``pipeline`` dialect graph), or ``None``.
+        pipeline_latency_breakdown: Typed :class:`HostVsAcceleratorBreakdown`, or ``None``.
         amdahl_ceiling: Explicit Amdahl ceiling dict when supplied, else ``None``.
         plot_paths: Map of generated visualization/memo paths (``frontier_svg``, ``memo_md``).
         rendered_targets: Map ``{target: {filename: content}}`` emitted by ``ClusterPort``
             renderers for ``render_targets``.
+        dossier: Complete raw dossier dict matching ``cmd_plan.build_document()``.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     workload: str = Field(min_length=1)
     environment: str | None = None
-    dossier: dict[str, Any]
-    recommendation: dict[str, Any] | None = None
+    records_considered: int = Field(default=0, ge=0)
+    provenance_counts: dict[str, int] = Field(default_factory=dict)
+    records_excluded: dict[str, str] = Field(default_factory=dict)
+    recommendation: FrontierPointSummary | None = None
     recommendation_reason: str | None = None
-    measured_frontier: tuple[dict[str, Any], ...] = ()
-    modelled_frontier: tuple[dict[str, Any], ...] = ()
-    data_etl_amdahl: dict[str, Any] | None = None
+    measured_frontier: tuple[FrontierPointSummary, ...] = ()
+    modelled_frontier: tuple[FrontierPointSummary, ...] = ()
+    data_etl_amdahl: DataEtlAmdahlSummary | None = None
+    pipeline_ir: PipelineIRDossier | None = None
+    pipeline_latency_breakdown: HostVsAcceleratorBreakdown | None = None
     amdahl_ceiling: dict[str, Any] | None = None
     plot_paths: dict[str, str] = Field(default_factory=dict)
     rendered_targets: dict[str, dict[str, str]] = Field(default_factory=dict)
+    dossier: dict[str, Any]
 
 
 def _resolve_workload(workload: str | Path | WorkloadSpec) -> WorkloadSpec:
@@ -134,7 +198,7 @@ def evaluate_pipeline(
     workload: str | Path | WorkloadSpec | None = None,
     environment: str | Path | Environment | None = None,
     evidence_store: str | Path | None = None,
-    layer: str | None = None,
+    layer: EvidenceLayer | None = None,
     constraints: PlannerConstraints | None = None,
     allow_modelled: bool = False,
     plot_dir: str | Path | None = None,
@@ -148,7 +212,7 @@ def evaluate_pipeline(
     store: EvidenceStore | None = None,
     data_adapter: DataPipelinePort | None = None,
 ) -> PipelineResult:
-    """Evaluate a workload, optional environment, and evidence store into a Pareto dossier.
+    """Evaluate a workload, optional environment, and evidence store into a typed Pareto result.
 
     Accepts either a pre-built :class:`PipelineRequest` or direct keyword arguments matching
     the five-line integration snippet in Spec 32 / ticket #9.
@@ -158,7 +222,7 @@ def evaluate_pipeline(
         workload: Workload YAML path or :class:`WorkloadSpec`.
         environment: Optional environment YAML path or :class:`Environment`.
         evidence_store: Optional JSONL evidence store path (ignored when ``store`` is injected).
-        layer: Optional evidence layer filter.
+        layer: Optional evidence layer filter (``"L0"``..``"L4"``, ``"X1"``).
         constraints: Optional :class:`PlannerConstraints`.
         allow_modelled: Permit a recommendation backed by modelled points (default ``False``).
         plot_dir: Optional output directory for ``frontier.svg``, ``dossier.md``, and manifests.
@@ -173,8 +237,8 @@ def evaluate_pipeline(
         data_adapter: Optional injected :class:`DataPipelinePort` to execute before planning.
 
     Returns:
-        Frozen :class:`PipelineResult` containing both provenance partitions, Amdahl ETL share,
-        optional artifacts, and rendered cluster manifests.
+        Frozen :class:`PipelineResult` containing typed provenance partitions, Amdahl ETL share,
+        verified MLIR pipeline IR, optional artifacts, and rendered cluster manifests.
     """
     if request is None:
         if workload is None:
@@ -297,16 +361,46 @@ def evaluate_pipeline(
             for filename, content in files.items():
                 (target_dir / filename).write_text(content, encoding="utf-8")
 
+    rec_model = (
+        FrontierPointSummary.model_validate(document["recommendation"])
+        if document["recommendation"] is not None
+        else None
+    )
+    etl_model = (
+        DataEtlAmdahlSummary.model_validate(document["data_etl_amdahl"])
+        if document.get("data_etl_amdahl") is not None
+        else None
+    )
+    ir_model = (
+        PipelineIRDossier.model_validate(document["pipeline_ir"])
+        if document.get("pipeline_ir") is not None
+        else None
+    )
+    breakdown_model = (
+        HostVsAcceleratorBreakdown.model_validate(document["pipeline_latency_breakdown"])
+        if document.get("pipeline_latency_breakdown") is not None
+        else None
+    )
+
     return PipelineResult(
         workload=resolved_workload.name,
         environment=resolved_env.name if resolved_env is not None else None,
-        dossier=document,
-        recommendation=document["recommendation"],
+        records_considered=document["records_considered"],
+        provenance_counts=dict(document["provenance_counts"]),
+        records_excluded=dict(document["records_excluded"]),
+        recommendation=rec_model,
         recommendation_reason=document["recommendation_reason"],
-        measured_frontier=tuple(document["measured_frontier"]),
-        modelled_frontier=tuple(document["modelled_frontier"]),
-        data_etl_amdahl=document.get("data_etl_amdahl"),
+        measured_frontier=tuple(
+            FrontierPointSummary.model_validate(p) for p in document["measured_frontier"]
+        ),
+        modelled_frontier=tuple(
+            FrontierPointSummary.model_validate(p) for p in document["modelled_frontier"]
+        ),
+        data_etl_amdahl=etl_model,
+        pipeline_ir=ir_model,
+        pipeline_latency_breakdown=breakdown_model,
         amdahl_ceiling=document.get("amdahl_ceiling"),
         plot_paths=plot_paths,
         rendered_targets=rendered_targets,
+        dossier=document,
     )

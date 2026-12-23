@@ -44,8 +44,9 @@ def test_sme_profile_evaluates_end_to_end_through_facade(
         render_targets=("k8s", "terraform"),
     )
     assert isinstance(res, PipelineResult)
-    assert res.dossier["records_considered"] >= 2
-    assert res.dossier["pipeline_ir"]["dialect"] == "pipeline"
+    assert res.records_considered >= 2
+    assert res.pipeline_ir is not None
+    assert res.pipeline_ir.dialect == "pipeline"
     assert (tmp_path / profile_path.stem / "dossier.md").is_file()
     if profile_name != "sme-04-offline-edge-first-field-ops.yaml":
         # Hybrid and rack profiles carry all 3 Pareto axes and produce a frontier winner + SVG.
@@ -54,6 +55,6 @@ def test_sme_profile_evaluates_end_to_end_through_facade(
         assert (tmp_path / profile_path.stem / "frontier.svg").is_file()
     else:
         # Pure-edge simulation honestly leaves quality unscored rather than inventing one.
-        assert res.dossier["records_excluded"]
+        assert res.records_excluded
     assert "kind: Deployment" in res.rendered_targets["k8s"]["deployment.yaml"]
     assert "terraform {" in res.rendered_targets["terraform"]["main.tf"]
