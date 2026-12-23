@@ -15,13 +15,12 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from paretoplanner.environments import Environment, load_environment
 from paretoplanner.evidence import EvidenceRecord, EvidenceStore
-from paretoplanner.infra import LocalExecutionPlane
 from paretoplanner.pipeline.data_adapters import (
     DataPipelineContext,
     DataPipelinePort,
@@ -30,8 +29,10 @@ from paretoplanner.pipeline.data_adapters import (
 )
 from paretoplanner.pipeline.ir import PipelineStageIR
 from paretoplanner.planner.core import PlannerConstraints, build_plan_dossier
-from paretoplanner.ports import AdapterRegistry, ExecutionPlane, default_registry
 from paretoplanner.workload import WorkloadSpec
+
+if TYPE_CHECKING:
+    from paretoplanner.ports import AdapterRegistry, ExecutionPlane
 
 __all__ = [
     "PipelineRequest",
@@ -195,8 +196,10 @@ def evaluate_pipeline(
     else:
         req = request
 
+    from paretoplanner.infra import LocalExecutionPlane
     from paretoplanner.planner.cmd_plan import build_document, merge_records
     from paretoplanner.planner.render import plot_frontier_svg, render_dossier_markdown
+    from paretoplanner.ports import default_registry
     from paretoplanner.simulate.engine import simulate
 
     plane: ExecutionPlane = execution_plane or LocalExecutionPlane()
