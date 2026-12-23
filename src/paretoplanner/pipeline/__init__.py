@@ -19,6 +19,9 @@ partitioner, what it costs is Spec 13's roofline, and what it measures is Spec 1
 the topology those three act on.
 """
 
+import importlib
+from typing import Any
+
 from paretoplanner.pipeline.builder import (
     MAX_GRAPH_AVAILABLE,
     TORCH_FX_AVAILABLE,
@@ -69,11 +72,6 @@ from paretoplanner.pipeline.errors import (
     imported_vendors,
     reason_of,
     vendor_bases,
-)
-from paretoplanner.pipeline.facade import (
-    PipelineRequest,
-    PipelineResult,
-    evaluate_pipeline,
 )
 from paretoplanner.pipeline.ir import (
     PYTREE_PORT_TABLE,
@@ -194,3 +192,13 @@ __all__ = [
     "vendor_bases",
     "verify_operation",
 ]
+
+_FACADE_EXPORTS = frozenset({"PipelineRequest", "PipelineResult", "evaluate_pipeline"})
+
+
+def __getattr__(name: str) -> Any:
+    """Lazily expose L2 facade symbols without coupling pipeline IR to planner/simulate."""
+    if name in _FACADE_EXPORTS:
+        mod = importlib.import_module("paretoplanner.planner.facade")
+        return getattr(mod, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
