@@ -33,7 +33,7 @@ from paretoplanner.workload import WorkloadSpec
 
 def test_serve_command_full_mapping():
     adapter = VllmServingAdapter()
-    argv = adapter.launch(
+    spec = adapter.launch(
         {
             "model": "Qwen/Qwen2.5-7B",
             "max_num_seqs": 64,
@@ -44,6 +44,7 @@ def test_serve_command_full_mapping():
             "block_size": 16,
         }
     )
+    argv = list(spec.argv)
     # Positional model first; every mapped key present exactly once with its
     # value; bool False emits nothing; ordering is deterministic (map order).
     assert argv[:3] == ["vllm", "serve", "Qwen/Qwen2.5-7B"]
@@ -69,7 +70,7 @@ def test_serve_command_full_mapping():
     }
     assert "--enforce-eager" not in argv
     # Deterministic across calls:
-    assert argv == adapter.launch(
+    assert spec == adapter.launch(
         {
             "model": "Qwen/Qwen2.5-7B",
             "max_num_seqs": 64,
@@ -263,6 +264,6 @@ def test_sweep_to_frontier_end_to_end(tmp_path):
     # Quality-per-dollar maximization: chosen config must be on the frontier
     assert any(p.record_id == chosen.record_id for p in frontier)
 
-    # The adapter can regenerate the exact serve command for the chosen point:
-    argv = adapter.launch(chosen.config)
-    assert "--max-num-seqs" in argv
+    # The adapter can regenerate the exact LaunchSpec for the chosen point:
+    spec = adapter.launch(chosen.config)
+    assert "--max-num-seqs" in spec.argv

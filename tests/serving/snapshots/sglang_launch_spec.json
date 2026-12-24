@@ -1,0 +1,33 @@
+{
+  "engine": "sglang",
+  "image": "lmsysorg/sglang:latest",
+  "argv": [
+    "python3",
+    "-m",
+    "sglang.launch_server",
+    "--model-path",
+    "Qwen/Qwen2.5-7B",
+    "--tp-size",
+    "2",
+    "--mem-fraction-static",
+    "0.88",
+    "--chunked-prefill-size",
+    "4096",
+    "--kv-cache-dtype",
+    "fp8_e5m2",
+    "--enable-torch-compile",
+    "--port",
+    "30000"
+  ],
+  "env": {
+    "HF_HUB_ENABLE_HF_TRANSFER": "1"
+  },
+  "ports": [
+    30000
+  ],
+  "gpu_request": 2,
+  "volumes": {
+    "hf-cache": "/root/.cache/huggingface"
+  },
+  "target_key": "nvidia/hopper-h100-sxm"
+}

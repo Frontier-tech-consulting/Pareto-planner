@@ -1,11 +1,12 @@
-"""vLLM serving adapter: config generation, sweep grids, benchmark parsing.
+"""Serving adapters (vLLM and SGLang): LaunchSpec generation, sweep grids, benchmark parsing.
 
-The adapter is complete and offline-testable: ``serve_command`` maps a config
-dict to the exact ``vllm serve`` flags; ``parse_bench_json`` turns a
-``vllm bench serve`` output file into planner ``Metrics``; ``sweep_grid``
-generates the Phase-0 parameter grid. What it does not do is run the GPU
-itself — execution goes through an injected runner (a modal app or a local
-subprocess), which is the dependency-inversion the ports contract encodes.
+The adapters are complete and offline-testable: ``serve_command`` maps a config
+dict to exact engine CLI flags and ``launch`` returns a frozen ``LaunchSpec``;
+``parse_bench_json`` turns a ``vllm bench serve`` output file into planner
+``Metrics``; ``sweep_grid`` generates the Phase-0 parameter grid. What the
+adapters do not do is run the GPU themselves — execution goes through an
+injected runner (a modal app or a local subprocess), which is the
+dependency-inversion the ports contract encodes.
 """
 
 from __future__ import annotations
@@ -17,7 +18,10 @@ from pathlib import Path
 from typing import Any
 
 from paretoplanner.evidence import Metrics, estimate_opex_cost
-from paretoplanner.ports import ServingPort  # noqa: F401 - re-exported contract for adapter authors
+from paretoplanner.ports import (
+    LaunchSpec,  # noqa: F401 - re-exported L2/L3 launch blueprint
+    ServingPort,  # noqa: F401 - re-exported contract for adapter authors
+)
 
 # vLLM config keys -> serve flags, with value coercion. Keys outside this
 # table are rejected rather than passed through: an unmapped knob silently
@@ -57,7 +61,7 @@ _BOOL_FLAGS = {
 
 
 class ConfigError(ValueError):
-    """Unknown or mistyped vLLM config key — fail loud, never pass through."""
+    """Unknown or mistyped serving config key — fail loud, never pass through."""
 
 
 @dataclass(frozen=True)
@@ -84,9 +88,46 @@ class VllmServingAdapter:
 
     # -- ServingPort -------------------------------------------------------
 
-    def launch(self, config: dict[str, Any]) -> list[str]:
-        """The exact ``vllm serve`` argv for a config. Pure: no side effects."""
-        return self.serve_command(config)
+    default_image: str = "vllm/vllm-openai:latest"
+    default_port: int = 8000
+
+    def launch(
+        self,
+        config: dict[str, Any],
+        *,
+        image: str | None = None,
+        env: dict[str, str] | None = None,
+        volumes: dict[str, str] | None = None,
+        target_key: str | None = None,
+    ) -> LaunchSpec:
+        """Build a runtime-agnostic :class:`LaunchSpec` for ``vllm serve``. Pure: no side effects."""
+        argv = self.serve_command(config)
+        if target_key is not None:
+            from paretoplanner.targets import resolve as resolve_target
+
+            resolution = resolve_target(target_key, self.engine)
+            if not resolution.compatible:
+                raise ConfigError(
+                    f"target {target_key!r} is incompatible with engine {self.engine!r}: "
+                    f"{resolution.reason}"
+                )
+        tp = int(config.get("tensor_parallel_size", 1))
+        pp = int(config.get("pipeline_parallel_size", 1))
+        if tp < 1 or pp < 1:
+            raise ConfigError(
+                f"tensor_parallel_size ({tp}) and pipeline_parallel_size ({pp}) must be >= 1"
+            )
+        port = int(config.get("port", self.default_port))
+        return LaunchSpec(
+            engine=self.engine,
+            image=image if image is not None else self.default_image,
+            argv=tuple(argv),
+            env=dict(env or {}),
+            ports=(port,),
+            gpu_request=tp * pp,
+            volumes=dict(volumes or {}),
+            target_key=target_key,
+        )
 
     def run(self, workload: Any, config: dict[str, Any] | None = None) -> dict[str, Any]:
         if self.runner is None:
@@ -111,7 +152,10 @@ class VllmServingAdapter:
             )
         argv = ["vllm", "serve"]
         if "model" in config:
-            argv.append(str(config["model"]))
+            model_val = config["model"]
+            if not isinstance(model_val, str) or not model_val.strip():
+                raise ConfigError(f"model expects non-empty str, got {model_val!r}")
+            argv.append(model_val)
         for key, (flag, cast) in _FLAG_MAP.items():
             if key not in config or key == "model":
                 continue
@@ -122,6 +166,12 @@ class VllmServingAdapter:
                 elif value is not False:
                     raise ConfigError(f"{key} must be a bool, got {value!r}")
                 continue
+            if cast is str and (not isinstance(value, str) or not value.strip()):
+                raise ConfigError(f"{key} expects non-empty str, got {value!r}")
+            if cast in (int, float) and isinstance(value, bool):
+                raise ConfigError(f"{key} expects {cast.__name__}, got bool {value!r}")
+            if cast is int and isinstance(value, float):
+                raise ConfigError(f"{key} expects int, got float {value!r}")
             try:
                 argv.extend([f"--{flag}", str(cast(value))])
             except (TypeError, ValueError) as exc:
@@ -195,8 +245,132 @@ def cost_from_bench(
     return estimate_opex_cost(usd_per_hour, float(tok_s), price_table_version=price_table_version)
 
 
+_SGLANG_FLAG_MAP: dict[str, tuple[str, type]] = {
+    "model": ("model-path", str),
+    "tp_size": ("tp-size", int),
+    "dp_size": ("dp-size", int),
+    "mem_fraction_static": ("mem-fraction-static", float),
+    "max_running_requests": ("max-running-requests", int),
+    "max_total_tokens": ("max-total-tokens", int),
+    "context_length": ("context-length", int),
+    "chunked_prefill_size": ("chunked-prefill-size", int),
+    "quantization": ("quantization", str),
+    "kv_cache_dtype": ("kv-cache-dtype", str),
+    "dtype": ("dtype", str),
+    "disable_radix_cache": ("disable-radix-cache", bool),
+    "enable_torch_compile": ("enable-torch-compile", bool),
+    "speculative_algorithm": ("speculative-algorithm", str),
+    "speculative_num_steps": ("speculative-num-steps", int),
+    "speculative_draft_model_path": ("speculative-draft-model-path", str),
+    "served_model_name": ("served-model-name", str),
+    "port": ("port", int),
+    "host": ("host", str),
+}
+
+_SGLANG_BOOL_FLAGS = {
+    "disable_radix_cache",
+    "enable_torch_compile",
+}
+
+
+class SglangServingAdapter:
+    """ServingPort implementation for SGLang. Engine id: ``sglang``.
+
+    Differs from :class:`VllmServingAdapter` only in its flag table, default container image,
+    and default port. Rejects unmapped knobs loudly with :class:`ConfigError`.
+    """
+
+    engine = "sglang"
+    default_image: str = "lmsysorg/sglang:latest"
+    default_port: int = 30000
+
+    def __init__(self, runner: Any | None = None):
+        self.runner = runner
+
+    def launch(
+        self,
+        config: dict[str, Any],
+        *,
+        image: str | None = None,
+        env: dict[str, str] | None = None,
+        volumes: dict[str, str] | None = None,
+        target_key: str | None = None,
+    ) -> LaunchSpec:
+        """Build a runtime-agnostic :class:`LaunchSpec` for ``sglang.launch_server``."""
+        argv = self.serve_command(config)
+        if target_key is not None:
+            from paretoplanner.targets import resolve as resolve_target
+
+            resolution = resolve_target(target_key, self.engine)
+            if not resolution.compatible:
+                raise ConfigError(
+                    f"target {target_key!r} is incompatible with engine {self.engine!r}: "
+                    f"{resolution.reason}"
+                )
+        tp = int(config.get("tp_size", 1))
+        dp = int(config.get("dp_size", 1))
+        if tp < 1 or dp < 1:
+            raise ConfigError(f"tp_size ({tp}) and dp_size ({dp}) must be >= 1")
+        port = int(config.get("port", self.default_port))
+        return LaunchSpec(
+            engine=self.engine,
+            image=image if image is not None else self.default_image,
+            argv=tuple(argv),
+            env=dict(env or {}),
+            ports=(port,),
+            gpu_request=tp * dp,
+            volumes=dict(volumes or {}),
+            target_key=target_key,
+        )
+
+    def run(self, workload: Any, config: dict[str, Any] | None = None) -> dict[str, Any]:
+        if self.runner is None:
+            raise RuntimeError(
+                "SglangServingAdapter has no runner injected; construct with "
+                "SglangServingAdapter(runner=<modal plane or subprocess runner>) "
+                "to execute on a device"
+            )
+        return self.runner(config or workload)
+
+    def shutdown(self) -> None:
+        return None
+
+    @staticmethod
+    def serve_command(config: dict[str, Any]) -> list[str]:
+        unknown = set(config) - set(_SGLANG_FLAG_MAP)
+        if unknown:
+            raise ConfigError(
+                f"unknown SGLang config keys {sorted(unknown)}; known: {sorted(_SGLANG_FLAG_MAP)}"
+            )
+        argv = ["python3", "-m", "sglang.launch_server"]
+        for key, (flag, cast) in _SGLANG_FLAG_MAP.items():
+            if key not in config:
+                continue
+            value = config[key]
+            if key in _SGLANG_BOOL_FLAGS:
+                if value is True:
+                    argv.append(f"--{flag}")
+                elif value is not False:
+                    raise ConfigError(f"{key} expects bool, got {value!r}")
+                continue
+            if cast is str and (not isinstance(value, str) or not value.strip()):
+                raise ConfigError(f"{key} expects non-empty str, got {value!r}")
+            if cast in (int, float) and isinstance(value, bool):
+                raise ConfigError(f"{key} expects {cast.__name__}, got bool {value!r}")
+            if cast is int and isinstance(value, float):
+                raise ConfigError(f"{key} expects int, got float {value!r}")
+            try:
+                coerced = cast(value)
+            except (TypeError, ValueError) as exc:
+                raise ConfigError(f"{key} expects {cast.__name__}, got {value!r}") from exc
+            argv.extend([f"--{flag}", str(coerced)])
+        return argv
+
+
 __all__ = [
     "ConfigError",
+    "LaunchSpec",
+    "SglangServingAdapter",
     "SweepCell",
     "VllmServingAdapter",
     "cost_from_bench",
