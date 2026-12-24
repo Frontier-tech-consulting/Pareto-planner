@@ -1,0 +1,105 @@
+# SME Profile 03 — Sovereign Regulated EU SME (Healthcare / FinTech Compliance Assistant)
+#
+# Archetype: ~120-person European regulated SME subject to GDPR / HIPAA / DORA data-residency
+# mandates (Mistral + Red Hat AI air-gapped vLLM pattern). Zero external API egress:
+#   - Edge:  Mixed Snapdragon 8 Gen 3 (Galaxy S24) + 8 Gen 2 (Galaxy S23) enterprise devices
+#     running local PII redaction and first-draft generation on QNN HTP (w8/int8).
+#   - Cloud: Air-gapped on-premise sovereign NVIDIA rack (H100-SXM + A100-40GB) serving
+#     open-weight FP8/FP16 models over internal campus WAN.
+#   - Data:  Local host dlt -> DuckDB compliance corpus.
+kind: hybrid
+name: sme-03-sovereign-eu-regulated-hybrid
+description: >-
+  Sovereign EU regulated SME: mixed Snapdragon 8 Gen 3 + 8 Gen 2 enterprise devices -> internal WAN
+  -> on-prem NVIDIA H100-SXM + A100-40GB sovereign rack with local dlt DuckDB corpus.
+
+edge_tier:
+  name: sovereign-snapdragon-enterprise-fleet
+  cost:
+    model: sovereign_capex
+    capex_usd: 78000.0
+    amortization_months: 24
+    power_kw: 0.55
+    pue: 1.0
+    electricity_usd_per_kwh: 0.22
+    utilization_pct: 40.0
+  devices:
+    - target: qualcomm/snapdragon-8gen3-adreno-750
+      count: 60
+      runtime: qai-hub
+      device_kind: proxy
+      is_exact_target: false
+      numerics:
+        weight_dtype: w8
+        weight_granularity: per_channel
+        weight_symmetric: true
+        activation_dtype: int8
+        accumulator_dtype: int32
+        kv_cache_dtype: int8
+        quant_method: vendor
+    - target: qualcomm/snapdragon-8gen2-adreno-740
+      count: 40
+      runtime: qai-hub
+      device_kind: family
+      is_exact_target: false
+      numerics:
+        weight_dtype: w8
+        weight_granularity: per_channel
+        weight_symmetric: true
+        activation_dtype: int8
+        accumulator_dtype: int32
+        kv_cache_dtype: int8
+        quant_method: vendor
+
+cloud_tier:
+  name: sovereign-onprem-nvidia-rack
+  cost:
+    model: sovereign_capex
+    capex_usd: 740000.0
+    amortization_months: 48
+    power_kw: 11.2
+    pue: 1.3
+    electricity_usd_per_kwh: 0.22
+    utilization_pct: 65.0
+  nodes:
+    - target: nvidia/hopper-h100-sxm
+      count: 1
+      gpus_per_node: 8
+      tp_degree: 4
+      engine: vllm
+      quant: fp8-e4m3
+    - target: nvidia/ampere-a100-40gb
+      count: 1
+      gpus_per_node: 8
+      tp_degree: 4
+      engine: vllm
+      quant: fp16
+  network:
+    intra: nvlink
+    inter: rdma-200g
+
+data_plane:
+  name: sovereign-duckdb-dlt
+  engine: dlt
+  vcpu_count: 16
+  ram_gb: 128.0
+  nvme_gb: 2000.0
+  throughput_rows_s: 20000.0
+  throughput_mb_s: 160.0
+  ram_transfer_gbps: 40.0
+  nvme_transfer_gbps: 5.0
+  provenance: modelled
+  pipelines:
+    - engine: dlt
+      source_kind: iterable
+      sink_kind: duckdb
+      table_name: compliance_docs_512
+      file_format: insert_values
+      write_disposition: replace
+      provenance: modelled
+
+wan_link:
+  wan_rtt_ms: 12.0
+  wan_transfer_gbps: 1.0
+  wan_usd_per_gb: 0.0
+  provenance: modelled

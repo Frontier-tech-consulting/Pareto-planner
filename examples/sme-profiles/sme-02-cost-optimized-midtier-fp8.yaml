@@ -1,0 +1,92 @@
+# SME Profile 02 — Cost-Optimized Growth SaaS SME (Customer Support & Text-to-SQL)
+#
+# Archetype: ~35-person bootstrapped/Series-A SaaS company without SOTA B200/H200 budgets.
+# Runs commodity mid-tier GPUs (NVIDIA L4 FP8 + A100-40GB FP16) paired with previous-generation
+# Snapdragon 8 Gen 2 handsets, aggressively tuned with FP8 quantization, 93% prefix caching, and
+# Parquet normalizer bypass — directly reflecting The Inference Engineering Pareto Atlas
+# (arXiv:2609.17863) and the Modal L40S field guide where optimized mid-tier GPUs beat unoptimized
+# SOTA clusters on USD/1M tokens.
+kind: hybrid
+name: sme-02-cost-optimized-midtier-fp8
+description: >-
+  Cost-optimized growth SaaS SME: 120x Snapdragon 8 Gen 2 handsets -> WAN -> FP8-tuned
+  NVIDIA L4 + A100-40GB cloud pool with Parquet-bypass dlt ingestion.
+
+edge_tier:
+  name: snapdragon-8gen2-commodity-fleet
+  cost:
+    model: sovereign_capex
+    capex_usd: 54000.0         # 120x previous-gen handsets (~$450), 24-month amortization, modelled
+    amortization_months: 24
+    power_kw: 0.6
+    pue: 1.0
+    electricity_usd_per_kwh: 0.14
+    utilization_pct: 40.0
+  devices:
+    - target: qualcomm/snapdragon-8gen2-adreno-740
+      count: 120
+      runtime: qai-hub
+      device_kind: family
+      is_exact_target: false
+      numerics:
+        weight_dtype: w8
+        weight_granularity: per_channel
+        weight_symmetric: true
+        activation_dtype: int8
+        accumulator_dtype: int32
+        kv_cache_dtype: int8
+        quant_method: vendor
+
+cloud_tier:
+  name: optimized-midtier-gpu-pool
+  cost:
+    model: sovereign_capex
+    capex_usd: 295000.0        # 4x 4xL4 (FP8) + 1x 4xA100-40GB, modelled street CapEx
+    amortization_months: 36
+    power_kw: 3.4
+    pue: 1.2
+    electricity_usd_per_kwh: 0.14
+    utilization_pct: 78.0
+  nodes:
+    - target: nvidia/ada-l4
+      count: 4
+      gpus_per_node: 4
+      tp_degree: 1
+      engine: vllm
+      quant: fp8-e4m3
+    - target: nvidia/ampere-a100-40gb
+      count: 1
+      gpus_per_node: 4
+      tp_degree: 2
+      engine: vllm
+      quant: fp16
+  network:
+    intra: pcie-gen4
+    inter: ethernet-100g
+
+data_plane:
+  name: support-tickets-dlt
+  engine: dlt
+  vcpu_count: 16
+  ram_gb: 64.0
+  nvme_gb: 1000.0
+  throughput_rows_s: 30000.0
+  throughput_mb_s: 210.0
+  ram_transfer_gbps: 25.0
+  nvme_transfer_gbps: 3.5
+  provenance: modelled
+  pipelines:
+    - engine: dlt
+      source_kind: iterable
+      sink_kind: filesystem
+      sink_ref: s3://sme02-support-lake/tickets
+      table_name: support_tickets_512
+      file_format: parquet
+      write_disposition: append
+      provenance: modelled
+
+wan_link:
+  wan_rtt_ms: 55.0
+  wan_transfer_gbps: 0.125
+  wan_usd_per_gb: 0.09
+  provenance: modelled

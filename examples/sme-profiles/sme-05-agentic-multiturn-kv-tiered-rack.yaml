@@ -1,0 +1,43 @@
+# SME Profile 05 — High-Throughput Agentic Coding & Multi-Turn RAG SME (NVIDIA PD Rack)
+#
+# Archetype: ~80-person developer-automation SME running multi-turn coding agents with heavy
+# repository-context KV reuse ("whale requests" + tool-call loops), mirroring MIST
+# (arXiv:2504.09775), DualPath (arXiv:2602.21548), and NVIDIA Dynamo NIXL PD disaggregation:
+#   - Prefill pool:  8x NVIDIA Blackwell B200 (FP8) for compute-dense long-context KV recomputation
+#   - Decode pool:   16x NVIDIA Hopper H100-SXM (FP8) for high-HBM-bandwidth autoregressive decode
+#   - Rerank pool:   16x NVIDIA Ada L4 (INT8) for cheap retrieval reranking & semantic routing
+kind: rack
+name: sme-05-agentic-multiturn-kv-tiered-rack
+description: >-
+  High-throughput agentic coding SME: 40-GPU heterogeneous NVIDIA PD-disaggregated rack
+  (8x B200 prefill + 16x H100-SXM decode + 16x L4 rerank) over RDMA-200G.
+host_power_overhead: 1.15
+nodes:
+  - target: nvidia/blackwell-b200
+    count: 1
+    gpus_per_node: 8
+    tp_degree: 4
+    engine: vllm
+    quant: fp8-e4m3
+  - target: nvidia/hopper-h100-sxm
+    count: 2
+    gpus_per_node: 8
+    tp_degree: 4
+    engine: vllm
+    quant: fp8-e4m3
+  - target: nvidia/ada-l4
+    count: 4
+    gpus_per_node: 4
+    tp_degree: 1
+    engine: vllm
+    quant: int8
+network:
+  intra: nvlink
+  inter: rdma-200g
+cost:
+  model: sovereign_capex
+  capex_usd: 1450000.0
+  amortization_months: 48
+  pue: 1.3
+  electricity_usd_per_kwh: 0.14
+  utilization_pct: 70.0

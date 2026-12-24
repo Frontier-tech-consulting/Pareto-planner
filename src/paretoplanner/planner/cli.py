@@ -67,6 +67,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="recommend from the modelled frontier when no measured point exists",
     )
     plan.add_argument("--out", default=None, help="write the dossier JSON here instead of stdout")
+    plan.add_argument(
+        "--render-targets",
+        nargs="+",
+        default=(),
+        help="declarative cluster manifest targets to render via AdapterRegistry (e.g. k8s terraform)",
+    )
+    plan.add_argument(
+        "--render-dir",
+        default=None,
+        help="directory where --render-targets manifests are written (defaults to --out parent or '.')",
+    )
 
     simulate = sub.add_parser(
         "simulate",

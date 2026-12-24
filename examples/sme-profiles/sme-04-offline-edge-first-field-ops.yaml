@@ -1,0 +1,48 @@
+# SME Profile 04 — Offline-First Mobile Field Engineering SME (Pure Snapdragon NPU Fleet)
+#
+# Archetype: ~25-person industrial inspection & logistics SME whose field technicians work in
+# offline facilities with zero cloud connectivity.
+#   - Edge-only fleet: mixed Snapdragon 8 Gen 3 (Galaxy S24) + Snapdragon 8 Gen 2 (Galaxy S23)
+#     handhelds running QNN HTP (w8/int8) on Qualcomm AI Hub / LiteRT-LM with zero cloud OpEx.
+kind: edge
+name: sme-04-offline-edge-first-field-ops
+description: >-
+  Offline-first field operations SME: 40x Snapdragon 8 Gen 3 + 60x Snapdragon 8 Gen 2 handhelds
+  running on-device QNN HTP (w8/int8) with zero cloud OpEx.
+
+devices:
+  - target: qualcomm/snapdragon-8gen3-adreno-750
+    count: 40
+    runtime: qai-hub
+    device_kind: proxy
+    is_exact_target: false
+    numerics:
+      weight_dtype: w8
+      weight_granularity: per_channel
+      weight_symmetric: true
+      activation_dtype: int8
+      accumulator_dtype: int32
+      kv_cache_dtype: int8
+      quant_method: vendor
+  - target: qualcomm/snapdragon-8gen2-adreno-740
+    count: 60
+    runtime: qai-hub
+    device_kind: family
+    is_exact_target: false
+    numerics:
+      weight_dtype: w8
+      weight_granularity: per_channel
+      weight_symmetric: true
+      activation_dtype: int8
+      accumulator_dtype: int32
+      kv_cache_dtype: int8
+      quant_method: vendor
+
+cost:
+  model: sovereign_capex
+  capex_usd: 68000.0
+  amortization_months: 24
+  power_kw: 0.5
+  pue: 1.0
+  electricity_usd_per_kwh: 0.14
+  utilization_pct: 35.0
