@@ -14,7 +14,7 @@ from pydantic import ValidationError
 
 from paretoplanner.infra import LocalExecutionPlane, ModalExecutionPlane
 from paretoplanner.ports import LaunchSpec
-from paretoplanner.serving import ConfigError, VllmServingAdapter
+from paretoplanner.serving import ConfigError, SglangServingAdapter, VllmServingAdapter
 from paretoplanner.serving import LaunchSpec as ServingLaunchSpec
 from tests._helpers import live_gate
 from tests._helpers.paths import REPO_ROOT
@@ -256,5 +256,74 @@ def test_live_qai_hub_edge_devices_stay_outside_vllm_serving_port() -> None:
     with pytest.raises(ConfigError, match="incompatible with engine 'vllm'"):
         VllmServingAdapter().launch(
             {"model": "LiquidAI/LFM2-350M"},
+            target_key="qualcomm/snapdragon-8gen3-adreno-750",
+        )
+
+
+# ------------------------------------------------------------------------------------------------
+# S3.4 Subtask 3: SglangServingAdapter with its own flag map & loud rejection of unmapped knobs
+# ------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+def test_sglang_launch_returns_spec_and_renders_for_local_and_modal_planes() -> None:
+    """SglangServingAdapter builds a LaunchSpec differing from vLLM only in its flag table."""
+    adapter = SglangServingAdapter()
+    spec = adapter.launch(
+        {
+            "model": "Qwen/Qwen2.5-7B",
+            "tp_size": 2,
+            "dp_size": 2,
+            "mem_fraction_static": 0.88,
+            "chunked_prefill_size": 4096,
+            "kv_cache_dtype": "fp8_e5m2",
+            "disable_radix_cache": False,
+            "enable_torch_compile": True,
+            "port": 30001,
+        },
+        env={"SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN": "1"},
+        volumes={"hf-cache": "/root/.cache/huggingface"},
+        target_key="nvidia/hopper-h100-sxm",
+    )
+
+    assert isinstance(spec, LaunchSpec)
+    assert spec.engine == "sglang"
+    assert spec.image == "lmsysorg/sglang:latest"
+    assert spec.ports == (30001,)
+    assert spec.gpu_request == 4
+    assert spec.target_key == "nvidia/hopper-h100-sxm"
+    assert spec.argv[:3] == ("python3", "-m", "sglang.launch_server")
+    assert "--model-path" in spec.argv
+    assert "--enable-torch-compile" in spec.argv
+    assert "--disable-radix-cache" not in spec.argv
+
+    local_plan = LocalExecutionPlane().render_launch(spec)
+    modal_plan = ModalExecutionPlane("tools/probe_modal.py", "real_llm", gpu="H100").render_launch(
+        spec
+    )
+    assert local_plan["argv"] == list(spec.argv)
+    assert modal_plan["argv"] == list(spec.argv)
+    assert modal_plan["gpu"] == "H100:4"
+
+
+@pytest.mark.unit
+def test_sglang_rejects_unmapped_knobs_and_invalid_types_loudly() -> None:
+    """Unmapped knobs (including vLLM-only flags) raise ConfigError naming the offending key."""
+    adapter = SglangServingAdapter()
+    with pytest.raises(ConfigError, match="gpu_memory_utilization"):
+        adapter.launch({"model": "Qwen/Qwen2.5-7B", "gpu_memory_utilization": 0.9})
+    with pytest.raises(ConfigError, match="totally_made_up"):
+        adapter.serve_command({"model": "Qwen/Qwen2.5-7B", "totally_made_up": 1})
+    with pytest.raises(ConfigError, match="tp_size expects int"):
+        adapter.serve_command({"tp_size": True})
+    with pytest.raises(ConfigError, match="disable_radix_cache expects bool"):
+        adapter.serve_command({"disable_radix_cache": "yes"})
+    with pytest.raises(ConfigError, match="must be >= 1"):
+        adapter.launch({"model": "Qwen/Qwen2.5-7B", "tp_size": 0})
+    with pytest.raises(ValidationError):
+        adapter.launch({"model": "Qwen/Qwen2.5-7B"}, image="")
+    with pytest.raises(ConfigError, match="incompatible with engine 'sglang'"):
+        adapter.launch(
+            {"model": "Qwen/Qwen2.5-7B"},
             target_key="qualcomm/snapdragon-8gen3-adreno-750",
         )
