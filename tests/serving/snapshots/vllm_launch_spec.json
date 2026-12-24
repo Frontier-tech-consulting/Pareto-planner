@@ -1,0 +1,31 @@
+{
+  "engine": "vllm",
+  "image": "vllm/vllm-openai:latest",
+  "argv": [
+    "vllm",
+    "serve",
+    "Qwen/Qwen2.5-7B",
+    "--max-num-seqs",
+    "64",
+    "--gpu-memory-utilization",
+    "0.92",
+    "--enable-prefix-caching",
+    "--kv-cache-dtype",
+    "fp8",
+    "--tensor-parallel-size",
+    "2",
+    "--port",
+    "8000"
+  ],
+  "env": {
+    "HF_HUB_ENABLE_HF_TRANSFER": "1"
+  },
+  "ports": [
+    8000
+  ],
+  "gpu_request": 2,
+  "volumes": {
+    "hf-cache": "/root/.cache/huggingface"
+  },
+  "target_key": "nvidia/hopper-h100-sxm"
+}
