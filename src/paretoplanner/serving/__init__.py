@@ -112,14 +112,18 @@ class VllmServingAdapter:
                 )
         tp = int(config.get("tensor_parallel_size", 1))
         pp = int(config.get("pipeline_parallel_size", 1))
+        if tp < 1 or pp < 1:
+            raise ConfigError(
+                f"tensor_parallel_size ({tp}) and pipeline_parallel_size ({pp}) must be >= 1"
+            )
         port = int(config.get("port", self.default_port))
         return LaunchSpec(
             engine=self.engine,
-            image=image or self.default_image,
+            image=image if image is not None else self.default_image,
             argv=tuple(argv),
             env=dict(env or {}),
             ports=(port,),
-            gpu_request=max(tp * pp, 1),
+            gpu_request=tp * pp,
             volumes=dict(volumes or {}),
             target_key=target_key,
         )

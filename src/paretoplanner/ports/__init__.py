@@ -12,7 +12,7 @@ import re
 from collections.abc import Callable
 from typing import Any, Protocol, runtime_checkable
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 from paretoplanner.pipeline.data_adapters import DataPipelinePort
 
@@ -42,8 +42,8 @@ class LaunchSpec(BaseModel):
     image: str = Field(min_length=1)
     argv: tuple[str, ...] = Field(min_length=1)
     env: dict[str, str] = Field(default_factory=dict)
-    ports: tuple[int, ...] = ()
-    gpu_request: int = Field(default=1, ge=0)
+    ports: tuple[StrictInt, ...] = ()
+    gpu_request: StrictInt = Field(default=1, ge=0)
     volumes: dict[str, str] = Field(default_factory=dict)
     target_key: str | None = None
 
@@ -84,7 +84,7 @@ class LaunchSpec(BaseModel):
     def _validate_ports(cls, ports: tuple[int, ...]) -> tuple[int, ...]:
         seen: set[int] = set()
         for port in ports:
-            if isinstance(port, bool) or not (1 <= port <= 65535):
+            if not (1 <= port <= 65535):
                 raise ValueError(f"port must be an integer in 1..65535, got {port!r}")
             if port in seen:
                 raise ValueError(f"duplicate port {port}")

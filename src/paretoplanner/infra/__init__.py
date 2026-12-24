@@ -149,10 +149,13 @@ class ModalExecutionPlane:
         self, job: JobSpec | LaunchSpec | Callable[[], dict[str, Any]] | str
     ) -> dict[str, Any]:
         extra_env: dict[str, str] = {}
+        gpu_spec = self.gpu
         if isinstance(job, LaunchSpec):
             app_path, function_name, args = self.app_path, self.function_name, {}
+            gpu_spec = f"{self.gpu}:{job.gpu_request}" if job.gpu_request > 1 else self.gpu
             extra_env.update(job.env)
             extra_env["PARETO_LAUNCH_SPEC"] = job.model_dump_json()
+            extra_env["PARETO_MODAL_GPU"] = gpu_spec
         elif isinstance(job, JobSpec):
             app_path, function_name, args = job.app_path, job.function_name, job.args
         elif isinstance(job, str):
@@ -185,6 +188,7 @@ class ModalExecutionPlane:
         env = dict(os.environ)
         env.update(self.env)
         env.update(extra_env)
+        env.setdefault("PARETO_MODAL_GPU", gpu_spec)
         env.setdefault("OHLALA_GPU", self.gpu)
 
         result = subprocess.run(
@@ -194,7 +198,7 @@ class ModalExecutionPlane:
             "returncode": result.returncode,
             "stdout": result.stdout[-8000:],
             "stderr": result.stderr[-4000:],
-            "gpu": self.gpu,
+            "gpu": gpu_spec,
             "measured": True,
         }
         if result.returncode != 0:
