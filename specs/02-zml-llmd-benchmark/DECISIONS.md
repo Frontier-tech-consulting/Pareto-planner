@@ -63,3 +63,15 @@ base, then extend for testing other features"):
 **Why a TODO audit is a review, not an edit.** Neo evaluated each note against the verified state of the code
 (`infra/` and `serving/` hold only `__init__.py`; `zml-native` is not registered) and against the specs that now
 own the vocabulary. Two notes asserted things that were false; one asserted a need that should be refused.
+
+## 2026-12-24 — S3.4 `LaunchSpec` Contract (Ticket `#10`, Finding #13 Implementation)
+
+Implements Finding #13 above (`ServingPort.launch()` returns a runtime-agnostic `LaunchSpec`; spawning
+belongs to `ExecutionPlane`):
+
+- `LaunchSpec` lives in `src/paretoplanner/ports/__init__.py` (re-exported from `paretoplanner.serving`) as a
+  frozen Pydantic `BaseModel` (`extra="forbid"`) with fields `engine`, `image`, `argv`, `env`, `ports`,
+  `gpu_request`, `volumes`, and optional L0 `target_key`.
+- Contains **zero** process/subprocess/container-spawning logic; L3 `ExecutionPlane` implementations
+  (`LocalExecutionPlane`, `ModalExecutionPlane`, and future `SlurmExecutionPlane`/`K8sExecutionPlane`) consume
+  `LaunchSpec` to render or execute it on their respective infrastructure.

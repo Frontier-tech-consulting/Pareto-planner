@@ -17,7 +17,10 @@ from pathlib import Path
 from typing import Any
 
 from paretoplanner.evidence import Metrics, estimate_opex_cost
-from paretoplanner.ports import ServingPort  # noqa: F401 - re-exported contract for adapter authors
+from paretoplanner.ports import (
+    LaunchSpec,  # noqa: F401 - re-exported L2/L3 launch blueprint
+    ServingPort,  # noqa: F401 - re-exported contract for adapter authors
+)
 
 # vLLM config keys -> serve flags, with value coercion. Keys outside this
 # table are rejected rather than passed through: an unmapped knob silently
@@ -197,6 +200,7 @@ def cost_from_bench(
 
 __all__ = [
     "ConfigError",
+    "LaunchSpec",
     "SweepCell",
     "VllmServingAdapter",
     "cost_from_bench",

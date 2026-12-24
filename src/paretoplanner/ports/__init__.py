@@ -12,7 +12,95 @@ import re
 from collections.abc import Callable
 from typing import Any, Protocol, runtime_checkable
 
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
 from paretoplanner.pipeline.data_adapters import DataPipelinePort
+
+
+class LaunchSpec(BaseModel):
+    """Runtime-agnostic serving launch blueprint returned by :meth:`ServingPort.launch`.
+
+    Separates L2 engine knowledge (container image, validated CLI flags, ports, environment
+    variables, GPU count, and cache volumes) from L3 process/container spawning, which belongs
+    exclusively to an :class:`ExecutionPlane`. Contains zero process or subprocess logic.
+
+    Attributes:
+        engine: Serving engine identifier (for example, ``"vllm"`` or ``"sglang"``).
+        image: OCI container image reference used by container/cloud planes.
+        argv: Ordered, non-empty command-line argument tuple passed to the engine.
+        env: Environment variables required by the serving process.
+        ports: Unique TCP ports exposed by the server (each in ``1..65535``).
+        gpu_request: Number of accelerators requested (``>= 0``; ``0`` for CPU/mock engines).
+        volumes: Mapping of host/named volume source to container mount path.
+        target_key: Optional L0 ``paretoplanner.targets.TARGETS`` key (e.g.,
+            ``"nvidia/hopper-h100-sxm"``) carried as data without vendor conditionals.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    engine: str = Field(min_length=1)
+    image: str = Field(min_length=1)
+    argv: tuple[str, ...] = Field(min_length=1)
+    env: dict[str, str] = Field(default_factory=dict)
+    ports: tuple[int, ...] = ()
+    gpu_request: int = Field(default=1, ge=0)
+    volumes: dict[str, str] = Field(default_factory=dict)
+    target_key: str | None = None
+
+    @field_validator("engine", "image")
+    @classmethod
+    def _validate_non_blank(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("must be a non-empty, non-whitespace string")
+        return stripped
+
+    @field_validator("target_key")
+    @classmethod
+    def _validate_target_key(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("target_key must be non-empty when supplied")
+        return stripped
+
+    @field_validator("argv", mode="before")
+    @classmethod
+    def _reject_bare_string_argv(cls, value: Any) -> Any:
+        if isinstance(value, (str, bytes)):
+            raise ValueError("argv must be a sequence of argument strings, not a bare string")
+        return value
+
+    @field_validator("argv")
+    @classmethod
+    def _validate_argv(cls, argv: tuple[str, ...]) -> tuple[str, ...]:
+        if any(not isinstance(arg, str) or not arg.strip() for arg in argv):
+            raise ValueError("every argv element must be a non-empty string")
+        return argv
+
+    @field_validator("ports")
+    @classmethod
+    def _validate_ports(cls, ports: tuple[int, ...]) -> tuple[int, ...]:
+        seen: set[int] = set()
+        for port in ports:
+            if isinstance(port, bool) or not (1 <= port <= 65535):
+                raise ValueError(f"port must be an integer in 1..65535, got {port!r}")
+            if port in seen:
+                raise ValueError(f"duplicate port {port}")
+            seen.add(port)
+        return ports
+
+    @field_validator("volumes")
+    @classmethod
+    def _validate_volumes(cls, volumes: dict[str, str]) -> dict[str, str]:
+        cleaned: dict[str, str] = {}
+        for src, dst in volumes.items():
+            s, d = src.strip(), dst.strip()
+            if not s or not d:
+                raise ValueError("volume source and mount destination must be non-empty strings")
+            cleaned[s] = d
+        return cleaned
 
 
 @runtime_checkable
@@ -21,7 +109,7 @@ class ServingPort(Protocol):
 
     engine: str
 
-    def launch(self, config: dict[str, Any]) -> Any: ...
+    def launch(self, config: dict[str, Any]) -> LaunchSpec | Any: ...
 
     def run(self, workload: Any) -> dict[str, Any]: ...
 
@@ -245,6 +333,7 @@ __all__ = [
     "ExecutionPlane",
     "K8sClusterRenderer",
     "KernelPort",
+    "LaunchSpec",
     "MockServingAdapter",
     "RuntimePort",
     "ServingPort",
