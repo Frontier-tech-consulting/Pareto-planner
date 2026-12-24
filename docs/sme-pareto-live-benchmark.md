@@ -7,11 +7,11 @@
 
 ---
 
-## 1. Spec 15 (L0 ISA Roofline) & Spec 13 (L1 Runtime KV-Cache Capacity)
+## 1. Spec 15 (L0 ISA Roofline) & Spec 13 (L1 Runtime KV-Cache Capacity) — `provenance: modelled`
 
-Evaluated for `Llama-3.1-8B-Instruct` (`prompt=423`, `output=64`, `batch=32`, `kv_bits=8`) on the 4 real cloud targets:
+Analytical roofline and KV-block capacity projections (`provenance: modelled`, **not** live hardware measurements) evaluated for `Llama-3.1-8B-Instruct` (`prompt=423`, `output=64`, `batch=32`, `kv_bits=8`) on the 4 cloud targets:
 
-| Cloud Target (ISA) | VRAM (GB) | HBM BW (GB/s) | Quant | Roofline Bound | Roofline Decode (tok/s) | KV / Seq (MB) | KV Blocks | Max Concurrent Seqs |
+| Cloud Target (ISA) | VRAM (GB) | HBM BW (GB/s) | Quant | Roofline Bound | Roofline Decode (tok/s, `modelled`) | KV / Seq (MB, `modelled`) | KV Blocks (`modelled`) | Max Concurrent Seqs (`modelled`) |
 |---|---:|---:|---|---|---:|---:|---:|---:|
 | **L4** (`nvidia/ada-l4`) | 24.0 | 300.0 | `fp8-e4m3` | `memory` | 688.3 | 32.51 | 12,969 | 418 |
 | **A100-40GB** (`nvidia/ampere-a100-40gb`) | 40.0 | 1555.0 | `fp16` | `memory` | 1985.7 | 32.51 | 19,073 | 615 |
@@ -47,6 +47,11 @@ Evaluated for `Llama-3.1-8B-Instruct` (`prompt=423`, `output=64`, `batch=32`, `k
 
 ## 3. End-to-End Composite Enterprise Evaluation (All 5 SME Stacks Across All Specs)
 
+> **Honesty & Scope Disclosure (`G-honesty`):**
+> - **Latency, throughput, memory, and `dlt` ETL timings** below come directly from Section 2's live silicon measurements (`provenance: measured`).
+> - **Topology:** Each row benchmarks one representative single-device/single-GPU pair from the corresponding enterprise tier (not a full multi-node cluster provisioning of `examples/sme-profiles/sme-01..05*.yaml`).
+> - **Quality axis (`0.95` hybrid/cloud, `0.78` pure-edge SLM):** Because the live Modal `real_llm` and Qualcomm AI Hub `slm-decode-block` probes measured latency/memory rather than running a GSM8K/MMLU accuracy harness, the quality column uses **placeholder `modelled` quality anchors** so all three Pareto axes are populated for illustration.
+
 Combines **Edge SLM + WAN KV-Handoff + Cloud LLM + Host `dlt` ETL** and verifies each enterprise's **Spec 16 MLIR Pipeline IR** (`HostVsAcceleratorBreakdown` + `FederationSpec` `STATIC_SPLIT` routing):
 
 | Enterprise Stack | Edge SLM + Cloud LLM (Split) | Spec 13 KV Handoff Policy | Blended Throughput | Serving E2E (ms) | E2E + `dlt` ETL (ms) | Blended USD/1M | Quality | Spec 16 IR Host Share % | Pareto Status |
@@ -80,6 +85,8 @@ Combines **Edge SLM + WAN KV-Handoff + Cloud LLM + Host `dlt` ETL** and verifies
 ---
 
 ## 5. Rendered `evaluate_pipeline()` Global Composite Dossier Memo
+
+> *Note:* In the global dossier below, `evaluate_pipeline()` ran with default `compile_workload(workload)`, which honestly leaves per-stage IR latencies as `None` (Spec 16 rule: never invent a latency). The per-enterprise `Spec 16 IR Host Share %` values in Section 3 were computed by passing explicit measured `PipelineStageIR` timings into `build_pipeline_ir_section()`.
 
 ```markdown
 # Pareto plan — quickscale-rag

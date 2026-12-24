@@ -813,15 +813,18 @@ def run_plan(
         )
         return ExitCode.USAGE
 
+    resolved_workload_name = (
+        loaded_workload.name if isinstance(loaded_workload, WorkloadSpec) else workload_path
+    )
     dossier = build_plan_dossier(
         list(records),
-        workload_name=workload_path,
+        workload_name=resolved_workload_name,
         constraints=constraints or PlannerConstraints(),
         allow_modelled=allow_modelled,
         amdahl=amdahl,
     )
     document = build_document(
-        workload_name=workload_path,
+        workload_name=resolved_workload_name,
         records=records,
         dossier=dossier,
         amdahl=amdahl,
@@ -848,7 +851,12 @@ def run_plan(
         active_registry = registry or default_registry()
         base_dir = Path(render_dir) if render_dir else (Path(out_path).parent if out_path else Path("."))
         for target_name in render_targets:
-            renderer = active_registry.resolve("cluster", target_name)
+            try:
+                renderer = active_registry.resolve("cluster", target_name)
+            except KeyError as exc:
+                raise CliError(
+                    "unknown_render_target", str(exc), exit_code=ExitCode.USAGE
+                ) from exc
             files = dict(renderer.render(document))
             target_dir = base_dir / target_name
             target_dir.mkdir(parents=True, exist_ok=True)

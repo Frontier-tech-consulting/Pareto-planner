@@ -63,11 +63,22 @@ Each profile represents a real SME operating archetype with a validated YAML dec
 ### 4.1 Typed Request & Response
 
 ```python
+EvidenceLayer = Literal["L0", "L1", "L2", "L3", "L4", "X1"]
+
+class FrontierPointSummary(BaseModel):
+    record_id: str
+    provenance: EvidenceStatus
+    bound: str | None = None
+    quality: float
+    cost_usd_per_1m: float
+    latency_p95_ms: float
+    config: dict[str, Any] = Field(default_factory=dict)
+
 class PipelineRequest(BaseModel):
     workload: str | Path | WorkloadSpec
     environment: str | Path | Environment | None = None
     evidence_store: str | Path | None = None
-    layer: str | None = None
+    layer: EvidenceLayer | None = None
     constraints: PlannerConstraints | None = None
     allow_modelled: bool = False
     plot_dir: str | Path | None = None
@@ -75,22 +86,27 @@ class PipelineRequest(BaseModel):
     amdahl: dict[str, Any] | None = None
     data_source: Any | None = None
     data_context: DataPipelineContext | None = None
-    pipeline_ir: Sequence[PipelineStageIR] | None = None
+    pipeline_ir: tuple[PipelineStageIR, ...] | None = None
 ```
 
 ```python
 class PipelineResult(BaseModel):
     workload: str
-    environment: str | None
-    dossier: dict[str, Any]                        # Exact cmd_plan.build_document() shape
-    recommendation: dict[str, Any] | None          # None when allow_modelled=False & no measured rows
-    recommendation_reason: str | None              # Explains refusal + modelled count
-    measured_frontier: tuple[dict[str, Any], ...]
-    modelled_frontier: tuple[dict[str, Any], ...]
-    data_etl_amdahl: dict[str, Any] | None
-    amdahl_ceiling: dict[str, Any] | None
+    environment: str | None = None
+    records_considered: int
+    provenance_counts: dict[str, int]
+    records_excluded: dict[str, str]
+    recommendation: FrontierPointSummary | None = None
+    recommendation_reason: str | None = None
+    measured_frontier: tuple[FrontierPointSummary, ...] = ()
+    modelled_frontier: tuple[FrontierPointSummary, ...] = ()
+    data_etl_amdahl: DataEtlAmdahlSummary | None = None
+    pipeline_ir: PipelineIRDossier | None = None
+    pipeline_latency_breakdown: HostVsAcceleratorBreakdown | None = None
+    amdahl_ceiling: dict[str, Any] | None = None
     plot_paths: dict[str, str]                     # e.g. {"frontier_svg": ..., "memo_md": ...}
     rendered_targets: dict[str, dict[str, str]]    # {target_name: {filename: content}}
+    dossier: dict[str, Any]                        # Exact cmd_plan.build_document() JSON projection
 ```
 
 `evaluate_pipeline(...)` accepts either a `PipelineRequest` instance or the ergonomic keyword

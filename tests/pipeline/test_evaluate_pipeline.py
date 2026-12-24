@@ -23,21 +23,30 @@ import pytest
 from pydantic import ValidationError
 
 from paretoplanner.dataplane.spec import CorpusSpec, PipelineSpec
+from paretoplanner.evidence import CloudOpexCost, Cost, EvidenceStore, Quality
 from paretoplanner.evidence import EvidenceStatus as E
-from paretoplanner.evidence import EvidenceStore, Quality
 from paretoplanner.pipeline import (
     DLT_AVAILABLE,
     DataPipelineContext,
     DltPipelineAdapter,
     FrontierPointSummary,
     MockDataAdapter,
+    PipelineBuilder,
+    PipelineOperand,
     PipelineRequest,
     PipelineResult,
+    TopologyError,
     evaluate_pipeline,
 )
 from paretoplanner.planner.cli import main as cli_main
-from paretoplanner.planner.core import amdahl_ceiling
-from paretoplanner.ports import AdapterRegistry, default_registry
+from paretoplanner.planner.cli_support import ExitCode
+from paretoplanner.planner.core import PlannerConstraints, amdahl_ceiling
+from paretoplanner.ports import (
+    AdapterRegistry,
+    K8sClusterRenderer,
+    TerraformClusterRenderer,
+    default_registry,
+)
 from tests._helpers.paths import EXAMPLES_DIR
 from tests._helpers.records import record_factory
 
@@ -133,9 +142,15 @@ def test_pipeline_request_and_result_typed_contract_with_di(tmp_path: Path) -> N
 
 
 def test_pipeline_request_rejects_invalid_inputs_strictly() -> None:
-    """G-facade-contract: PipelineRequest enforces extra='forbid', valid layers, and unique targets."""
+    """G-facade-contract: PipelineRequest enforces extra='forbid', valid layers, paths & targets."""
     with pytest.raises(ValidationError):
         PipelineRequest(workload="   ")
+    with pytest.raises(ValidationError):
+        PipelineRequest(workload=RAG_WORKLOAD, environment="   ")
+    with pytest.raises(ValidationError):
+        PipelineRequest(workload=RAG_WORKLOAD, evidence_store="  ")
+    with pytest.raises(ValidationError):
+        PipelineRequest(workload=RAG_WORKLOAD, plot_dir=" ")
     with pytest.raises(ValidationError):
         PipelineRequest(workload=RAG_WORKLOAD, layer="L99")  # type: ignore[arg-type]
     with pytest.raises(ValidationError):
@@ -143,7 +158,153 @@ def test_pipeline_request_rejects_invalid_inputs_strictly() -> None:
     with pytest.raises(ValidationError):
         PipelineRequest(workload=RAG_WORKLOAD, render_targets=("",))
     with pytest.raises(ValidationError):
+        PipelineRequest(workload=RAG_WORKLOAD, render_targets="k8s")  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
         PipelineRequest(workload=RAG_WORKLOAD, unknown_field=True)  # type: ignore[call-arg]
+
+
+def test_evaluate_pipeline_invocation_guards() -> None:
+    """Rejects missing workload, request+kwargs conflict, bare str targets, and missing data_source."""
+    with pytest.raises(ValueError, match="requires either 'request' or 'workload'"):
+        evaluate_pipeline()
+
+    req = PipelineRequest(workload=RAG_WORKLOAD)
+    with pytest.raises(ValueError, match="cannot pass both 'request' and request-field keyword"):
+        evaluate_pipeline(req, allow_modelled=True)
+
+    with pytest.raises(TypeError, match="not a bare string"):
+        evaluate_pipeline(workload=RAG_WORKLOAD, render_targets="k8s")
+
+    with pytest.raises(ValueError, match="data_source must be provided"):
+        evaluate_pipeline(workload=RAG_WORKLOAD, data_adapter=MockDataAdapter())
+
+
+def test_constraints_filter_out_points_exceeding_slo(tmp_path: Path) -> None:
+    """Regression for review #1 (BLOCKER): PlannerConstraints must govern recommendation."""
+    store = EvidenceStore(tmp_path / "slo.jsonl")
+    fast_expensive = record_factory(
+        record_id="fast-expensive",
+        provenance=E.MEASURED,
+        ttft_p95_ms=25.0,
+    ).model_copy(
+        update={
+            "quality": Quality(eval_suite="gsm8k", score=0.95),
+            "cost": Cost(
+                model="cloud_opex",
+                cloud_opex=CloudOpexCost(
+                    usd_per_hour=4.0, usd_per_1m_tokens=9.5, price_table_version="test"
+                ),
+            ),
+        }
+    )
+    slow_cheap = record_factory(
+        record_id="slow-cheap",
+        provenance=E.MEASURED,
+        ttft_p95_ms=350.0,
+    ).model_copy(
+        update={
+            "quality": Quality(eval_suite="gsm8k", score=0.90),
+            "cost": Cost(
+                model="cloud_opex",
+                cloud_opex=CloudOpexCost(
+                    usd_per_hour=0.8, usd_per_1m_tokens=0.4, price_table_version="test"
+                ),
+            ),
+        }
+    )
+    store.append(fast_expensive)
+    store.append(slow_cheap)
+
+    # Unconstrained prefers slow-cheap (higher quality per dollar).
+    res_unconstrained = evaluate_pipeline(
+        workload=RAG_WORKLOAD,
+        evidence_store=tmp_path / "slo.jsonl",
+        allow_modelled=False,
+    )
+    assert res_unconstrained.recommendation is not None
+    assert res_unconstrained.recommendation.record_id == "slow-cheap"
+
+    # Tight TTFT ceiling (< 100 ms) switches recommendation to fast-expensive.
+    res_fast = evaluate_pipeline(
+        workload=RAG_WORKLOAD,
+        evidence_store=tmp_path / "slo.jsonl",
+        constraints=PlannerConstraints(ttft_p95_ms_max=100.0),
+        allow_modelled=False,
+    )
+    assert res_fast.recommendation is not None
+    assert res_fast.recommendation.record_id == "fast-expensive"
+
+
+def test_duplicate_record_id_measured_beats_modelled(tmp_path: Path) -> None:
+    """When stored measured and simulated modelled records share an ID, measured wins."""
+    baseline = evaluate_pipeline(
+        workload=RAG_WORKLOAD,
+        environment=FLEET_S24_L4,
+        allow_modelled=True,
+    )
+    assert baseline.modelled_frontier
+    target_id = baseline.modelled_frontier[0].record_id
+
+    store = EvidenceStore(tmp_path / "override.jsonl")
+    measured_override = record_factory(
+        record_id=target_id,
+        provenance=E.MEASURED,
+        ttft_p95_ms=19.5,
+    ).model_copy(update={"quality": Quality(eval_suite="gsm8k", score=0.96)})
+    store.append(measured_override)
+
+    res = evaluate_pipeline(
+        workload=RAG_WORKLOAD,
+        environment=FLEET_S24_L4,
+        evidence_store=tmp_path / "override.jsonl",
+        allow_modelled=False,
+    )
+    assert res.recommendation is not None
+    assert res.recommendation.record_id == target_id
+    assert res.recommendation.provenance is E.MEASURED
+    assert target_id not in {p.record_id for p in res.modelled_frontier}
+
+
+def test_layer_filter_selects_matching_stored_records(tmp_path: Path) -> None:
+    """PipelineRequest.layer filters EvidenceStore records identically to CLI --layer."""
+    store = EvidenceStore(tmp_path / "layers.jsonl")
+    l3 = record_factory(record_id="rec-l3", provenance=E.MEASURED, ttft_p95_ms=40.0).model_copy(
+        update={"layer": "L3", "quality": Quality(eval_suite="gsm8k", score=0.91)}
+    )
+    l2 = record_factory(record_id="rec-l2", provenance=E.MEASURED, ttft_p95_ms=15.0).model_copy(
+        update={"layer": "L2", "quality": Quality(eval_suite="gsm8k", score=0.95)}
+    )
+    store.append(l3)
+    store.append(l2)
+
+    res = evaluate_pipeline(
+        workload=RAG_WORKLOAD,
+        evidence_store=tmp_path / "layers.jsonl",
+        layer="L3",
+        allow_modelled=False,
+    )
+    assert res.records_considered == 1
+    assert res.recommendation is not None
+    assert res.recommendation.record_id == "rec-l3"
+
+
+def test_defective_pipeline_ir_is_refused(tmp_path: Path) -> None:
+    """Spec 16 refusal propagates through evaluate_pipeline() before any artifact is written."""
+    base_stage = PipelineBuilder("bad-ir").preprocess(provenance=E.MODELLED).build()[0]
+    dangling = base_stage.model_copy(
+        update={
+            "operands": (PipelineOperand(producer_id="missing_stage", kind=base_stage.input_kind),)
+        }
+    )
+    with pytest.raises(TopologyError):
+        evaluate_pipeline(
+            workload=RAG_WORKLOAD,
+            environment=FLEET_S24_L4,
+            allow_modelled=True,
+            pipeline_ir=(dangling,),
+            plot_dir=tmp_path / "should_not_exist",
+        )
+    assert not (tmp_path / "should_not_exist" / "dossier.md").exists()
 
 
 # ------------------------------------------------------------------------------------------------
@@ -331,13 +492,54 @@ def test_cli_plan_reproduces_facade_render_targets(tmp_path: Path) -> None:
     cli_doc = json.loads(cli_dossier.read_text(encoding="utf-8"))
     assert len(cli_doc["modelled_frontier"]) == len(facade_res.modelled_frontier)
     assert facade_res.recommendation is not None
+    assert cli_doc["workload"] == facade_res.workload
+    assert cli_doc["recommendation"]["record_id"] == facade_res.recommendation.record_id
     assert cli_doc["recommendation"]["cost_usd_per_1m"] == (
         facade_res.recommendation.cost_usd_per_1m
     )
-    assert (cli_dir / "k8s" / "deployment.yaml").is_file()
-    assert (cli_dir / "terraform" / "main.tf").is_file()
-    assert "kind: Deployment" in (cli_dir / "k8s" / "deployment.yaml").read_text(encoding="utf-8")
-    assert "terraform {" in (cli_dir / "terraform" / "main.tf").read_text(encoding="utf-8")
+    # Exact byte-for-byte manifest parity between CLI and facade.
+    assert (cli_dir / "k8s" / "deployment.yaml").read_text(encoding="utf-8") == (
+        facade_res.rendered_targets["k8s"]["deployment.yaml"]
+    )
+    assert (cli_dir / "terraform" / "main.tf").read_text(encoding="utf-8") == (
+        facade_res.rendered_targets["terraform"]["main.tf"]
+    )
+
+
+def test_cli_unknown_render_target_returns_usage_error(tmp_path: Path) -> None:
+    """Review #10: unknown CLI --render-targets returns ExitCode.USAGE instead of KeyError."""
+    evidence_file = tmp_path / "empty.jsonl"
+    evidence_file.write_text("", encoding="utf-8")
+    rc = cli_main(
+        [
+            "plan",
+            "--workload",
+            str(RAG_WORKLOAD),
+            "--environment",
+            str(FLEET_S24_L4),
+            "--evidence",
+            str(evidence_file),
+            "--allow-modelled",
+            "--render-targets",
+            "nonexistent-orchestrator",
+        ]
+    )
+    assert rc == int(ExitCode.USAGE)
+
+
+def test_cluster_renderers_sanitize_k8s_names_and_escape_hcl() -> None:
+    """Review #7: K8s names are valid RFC-1123 and Terraform HCL string literals are escaped."""
+    tricky_plan = {
+        "workload": 'My_Workload/With "Quotes" & Spaces',
+        "environment": 'env\\with"quotes',
+        "recommendation": {"record_id": "REC_01", "provenance": "measured"},
+    }
+    k8s_yaml = K8sClusterRenderer().render(tricky_plan)["deployment.yaml"]
+    assert "name: paretoplanner-my-workload-with-quotes-spaces" in k8s_yaml
+
+    tf_hcl = TerraformClusterRenderer().render(tricky_plan)["main.tf"]
+    assert r'pareto_workload    = "My_Workload/With \"Quotes\" & Spaces"' in tf_hcl
+    assert r'pareto_environment = "env\\with\"quotes"' in tf_hcl
 
 
 def test_unregistered_render_target_fails_closed() -> None:
