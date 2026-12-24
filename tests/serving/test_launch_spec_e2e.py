@@ -170,7 +170,7 @@ def test_both_qualcomm_hosted_processors_qai_hub_and_sme04_fleet() -> None:
 
 @pytest.mark.integration
 def test_rack_90gpu_workload_use_case_renders_and_evaluates_end_to_end() -> None:
-    """``rack-quickscale-90gpu.yaml`` nodes render valid LaunchSpecs and flow into ``evaluate_pipeline``."""
+    """Render valid LaunchSpecs for every node in ``rack-quickscale-90gpu.yaml`` and verify ``evaluate_pipeline`` on the same workload and rack environment."""
     from paretoplanner.pipeline import evaluate_pipeline
 
     workload = WorkloadSpec.from_yaml(RAG_WORKLOAD_PATH)

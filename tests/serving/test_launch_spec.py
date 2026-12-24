@@ -316,10 +316,16 @@ def test_sglang_rejects_unmapped_knobs_and_invalid_types_loudly() -> None:
         adapter.serve_command({"model": "Qwen/Qwen2.5-7B", "totally_made_up": 1})
     with pytest.raises(ConfigError, match="tp_size expects int"):
         adapter.serve_command({"tp_size": True})
+    with pytest.raises(ConfigError, match="tp_size expects int"):
+        adapter.serve_command({"tp_size": 2.9})
+    with pytest.raises(ConfigError, match="quantization expects non-empty str"):
+        adapter.serve_command({"model": "Qwen/Qwen2.5-7B", "quantization": None})
     with pytest.raises(ConfigError, match="disable_radix_cache expects bool"):
         adapter.serve_command({"disable_radix_cache": "yes"})
     with pytest.raises(ConfigError, match="must be >= 1"):
         adapter.launch({"model": "Qwen/Qwen2.5-7B", "tp_size": 0})
+    with pytest.raises(ConfigError, match="must be >= 1"):
+        adapter.launch({"model": "Qwen/Qwen2.5-7B", "dp_size": 0})
     with pytest.raises(ValidationError):
         adapter.launch({"model": "Qwen/Qwen2.5-7B"}, image="")
     with pytest.raises(ConfigError, match="incompatible with engine 'sglang'"):
@@ -327,3 +333,20 @@ def test_sglang_rejects_unmapped_knobs_and_invalid_types_loudly() -> None:
             {"model": "Qwen/Qwen2.5-7B"},
             target_key="qualcomm/snapdragon-8gen3-adreno-750",
         )
+
+
+@pytest.mark.unit
+def test_sglang_serving_port_conformance_and_run_shutdown() -> None:
+    """SglangServingAdapter satisfies ServingPort and fails closed when no runner is injected."""
+    from paretoplanner.ports import ServingPort
+
+    adapter = SglangServingAdapter()
+    assert isinstance(adapter, ServingPort)
+    with pytest.raises(RuntimeError, match="has no runner injected"):
+        adapter.run({"model": "Qwen/Qwen2.5-7B"})
+    assert adapter.shutdown() is None
+
+    seen: list[dict[str, object]] = []
+    wired = SglangServingAdapter(runner=lambda cfg: seen.append(cfg) or {"ok": True})
+    assert wired.run({"model": "Qwen/Qwen2.5-7B"}) == {"ok": True}
+    assert seen == [{"model": "Qwen/Qwen2.5-7B"}]

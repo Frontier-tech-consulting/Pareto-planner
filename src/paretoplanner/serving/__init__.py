@@ -1,11 +1,12 @@
-"""vLLM serving adapter: config generation, sweep grids, benchmark parsing.
+"""Serving adapters (vLLM and SGLang): LaunchSpec generation, sweep grids, benchmark parsing.
 
-The adapter is complete and offline-testable: ``serve_command`` maps a config
-dict to the exact ``vllm serve`` flags; ``parse_bench_json`` turns a
-``vllm bench serve`` output file into planner ``Metrics``; ``sweep_grid``
-generates the Phase-0 parameter grid. What it does not do is run the GPU
-itself — execution goes through an injected runner (a modal app or a local
-subprocess), which is the dependency-inversion the ports contract encodes.
+The adapters are complete and offline-testable: ``serve_command`` maps a config
+dict to exact engine CLI flags and ``launch`` returns a frozen ``LaunchSpec``;
+``parse_bench_json`` turns a ``vllm bench serve`` output file into planner
+``Metrics``; ``sweep_grid`` generates the Phase-0 parameter grid. What the
+adapters do not do is run the GPU themselves — execution goes through an
+injected runner (a modal app or a local subprocess), which is the
+dependency-inversion the ports contract encodes.
 """
 
 from __future__ import annotations
@@ -60,7 +61,7 @@ _BOOL_FLAGS = {
 
 
 class ConfigError(ValueError):
-    """Unknown or mistyped vLLM config key — fail loud, never pass through."""
+    """Unknown or mistyped serving config key — fail loud, never pass through."""
 
 
 @dataclass(frozen=True)
@@ -151,7 +152,10 @@ class VllmServingAdapter:
             )
         argv = ["vllm", "serve"]
         if "model" in config:
-            argv.append(str(config["model"]))
+            model_val = config["model"]
+            if not isinstance(model_val, str) or not model_val.strip():
+                raise ConfigError(f"model expects non-empty str, got {model_val!r}")
+            argv.append(model_val)
         for key, (flag, cast) in _FLAG_MAP.items():
             if key not in config or key == "model":
                 continue
@@ -162,6 +166,12 @@ class VllmServingAdapter:
                 elif value is not False:
                     raise ConfigError(f"{key} must be a bool, got {value!r}")
                 continue
+            if cast is str and (not isinstance(value, str) or not value.strip()):
+                raise ConfigError(f"{key} expects non-empty str, got {value!r}")
+            if cast in (int, float) and isinstance(value, bool):
+                raise ConfigError(f"{key} expects {cast.__name__}, got bool {value!r}")
+            if cast is int and isinstance(value, float):
+                raise ConfigError(f"{key} expects int, got float {value!r}")
             try:
                 argv.extend([f"--{flag}", str(cast(value))])
             except (TypeError, ValueError) as exc:
@@ -343,8 +353,12 @@ class SglangServingAdapter:
                 elif value is not False:
                     raise ConfigError(f"{key} expects bool, got {value!r}")
                 continue
+            if cast is str and (not isinstance(value, str) or not value.strip()):
+                raise ConfigError(f"{key} expects non-empty str, got {value!r}")
             if cast in (int, float) and isinstance(value, bool):
                 raise ConfigError(f"{key} expects {cast.__name__}, got bool {value!r}")
+            if cast is int and isinstance(value, float):
+                raise ConfigError(f"{key} expects int, got float {value!r}")
             try:
                 coerced = cast(value)
             except (TypeError, ValueError) as exc:
