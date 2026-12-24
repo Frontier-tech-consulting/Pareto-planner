@@ -87,9 +87,42 @@ class VllmServingAdapter:
 
     # -- ServingPort -------------------------------------------------------
 
-    def launch(self, config: dict[str, Any]) -> list[str]:
-        """The exact ``vllm serve`` argv for a config. Pure: no side effects."""
-        return self.serve_command(config)
+    default_image: str = "vllm/vllm-openai:latest"
+    default_port: int = 8000
+
+    def launch(
+        self,
+        config: dict[str, Any],
+        *,
+        image: str | None = None,
+        env: dict[str, str] | None = None,
+        volumes: dict[str, str] | None = None,
+        target_key: str | None = None,
+    ) -> LaunchSpec:
+        """Build a runtime-agnostic :class:`LaunchSpec` for ``vllm serve``. Pure: no side effects."""
+        argv = self.serve_command(config)
+        if target_key is not None:
+            from paretoplanner.targets import resolve as resolve_target
+
+            resolution = resolve_target(target_key, self.engine)
+            if not resolution.compatible:
+                raise ConfigError(
+                    f"target {target_key!r} is incompatible with engine {self.engine!r}: "
+                    f"{resolution.reason}"
+                )
+        tp = int(config.get("tensor_parallel_size", 1))
+        pp = int(config.get("pipeline_parallel_size", 1))
+        port = int(config.get("port", self.default_port))
+        return LaunchSpec(
+            engine=self.engine,
+            image=image or self.default_image,
+            argv=tuple(argv),
+            env=dict(env or {}),
+            ports=(port,),
+            gpu_request=max(tp * pp, 1),
+            volumes=dict(volumes or {}),
+            target_key=target_key,
+        )
 
     def run(self, workload: Any, config: dict[str, Any] | None = None) -> dict[str, Any]:
         if self.runner is None:

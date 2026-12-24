@@ -24,7 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from paretoplanner.ports import ExecutionPlane
+from paretoplanner.ports import ExecutionPlane, LaunchSpec
 
 
 @dataclass(frozen=True)
@@ -49,7 +49,36 @@ class LocalExecutionPlane:
 
     name = "local"
 
-    def execute(self, job: Callable[[], dict[str, Any]] | str) -> dict[str, Any]:
+    def render_launch(self, spec: LaunchSpec) -> dict[str, Any]:
+        """Render a :class:`LaunchSpec` into a deterministic local-plane execution plan."""
+        return {
+            "plane": self.name,
+            "engine": spec.engine,
+            "image": spec.image,
+            "argv": list(spec.argv),
+            "env": dict(spec.env),
+            "ports": list(spec.ports),
+            "gpu_request": spec.gpu_request,
+            "volumes": dict(spec.volumes),
+            "target_key": spec.target_key,
+            "measured": False,
+        }
+
+    def execute(self, job: Callable[[], dict[str, Any]] | LaunchSpec | str) -> dict[str, Any]:
+        if isinstance(job, LaunchSpec):
+            env = dict(os.environ)
+            env.update(job.env)
+            result = subprocess.run(
+                list(job.argv), capture_output=True, text=True, timeout=600, env=env
+            )
+            return {
+                "plane": self.name,
+                "engine": job.engine,
+                "returncode": result.returncode,
+                "stdout": result.stdout,
+                "stderr": result.stderr,
+                "measured": False,
+            }
         if callable(job):
             return json.loads(json.dumps(job(), default=str))
         if isinstance(job, str):
@@ -62,7 +91,9 @@ class LocalExecutionPlane:
                 "stderr": result.stderr,
                 "measured": False,
             }
-        raise TypeError(f"LocalExecutionPlane takes a callable or script path, got {type(job)!r}")
+        raise TypeError(
+            f"LocalExecutionPlane takes a callable, LaunchSpec, or script path, got {type(job)!r}"
+        )
 
 
 class ModalExecutionPlane:
@@ -93,8 +124,36 @@ class ModalExecutionPlane:
         self.timeout_s = timeout_s
         self.env = env or {}
 
-    def execute(self, job: JobSpec | Callable[[], dict[str, Any]] | str) -> dict[str, Any]:
-        if isinstance(job, JobSpec):
+    def render_launch(self, spec: LaunchSpec) -> dict[str, Any]:
+        """Render a :class:`LaunchSpec` into a deterministic Modal GPU execution plan."""
+        gpu_spec = f"{self.gpu}:{spec.gpu_request}" if spec.gpu_request > 1 else self.gpu
+        merged_env = {**self.env, **spec.env, "PARETO_MODAL_GPU": gpu_spec}
+        return {
+            "plane": self.name,
+            "engine": spec.engine,
+            "image": spec.image,
+            "argv": list(spec.argv),
+            "env": merged_env,
+            "ports": list(spec.ports),
+            "gpu": gpu_spec,
+            "gpu_request": spec.gpu_request,
+            "volumes": dict(spec.volumes),
+            "target_key": spec.target_key,
+            "app_path": self.app_path,
+            "function_name": self.function_name,
+            "timeout_s": self.timeout_s,
+            "measured": True,
+        }
+
+    def execute(
+        self, job: JobSpec | LaunchSpec | Callable[[], dict[str, Any]] | str
+    ) -> dict[str, Any]:
+        extra_env: dict[str, str] = {}
+        if isinstance(job, LaunchSpec):
+            app_path, function_name, args = self.app_path, self.function_name, {}
+            extra_env.update(job.env)
+            extra_env["PARETO_LAUNCH_SPEC"] = job.model_dump_json()
+        elif isinstance(job, JobSpec):
             app_path, function_name, args = job.app_path, job.function_name, job.args
         elif isinstance(job, str):
             # "path::function" shorthand
@@ -102,7 +161,7 @@ class ModalExecutionPlane:
             args = {}
         elif callable(job):
             raise TypeError(
-                "ModalExecutionPlane runs declared entrypoints (JobSpec or "
+                "ModalExecutionPlane runs declared entrypoints (JobSpec, LaunchSpec, or "
                 "'app.py::function'), not in-process callables — remote "
                 "execution must not require torch in the control plane. Use "
                 "LocalExecutionPlane for callables."
@@ -118,14 +177,14 @@ class ModalExecutionPlane:
                 "and `modal setup` once"
             ) from exc
 
-        cmd = ["modal", "run", app_path]
-        if function_name:
-            cmd.extend(["::", function_name])
+        target = f"{app_path}::{function_name}" if function_name else app_path
+        cmd = ["modal", "run", target]
         for key, value in args.items():
             cmd.extend([f"--{key.replace('_', '-')}", str(value)])
 
         env = dict(os.environ)
         env.update(self.env)
+        env.update(extra_env)
         env.setdefault("OHLALA_GPU", self.gpu)
 
         result = subprocess.run(
