@@ -14,6 +14,7 @@ figures come from the L0 ``paretoplanner.targets`` registry and the declared
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -68,7 +69,11 @@ class CompositeCurvePoint:
             "system_throughput_tok_s": round(self.system_throughput_tok_s, 2),
             "stage_breakdown_ms": {k: round(v, 3) for k, v in self.stage_breakdown_ms.items()},
             "llm_share_pct": round(self.llm_share_pct, 2),
-            "amdahl_max_interactivity_tok_s": round(self.amdahl_max_interactivity_tok_s, 2),
+            "amdahl_max_interactivity_tok_s": (
+                round(self.amdahl_max_interactivity_tok_s, 2)
+                if math.isfinite(self.amdahl_max_interactivity_tok_s)
+                else None
+            ),
             "kv_cache_hit_rate": round(self.kv_cache_hit_rate, 4),
             "edge_offload_fraction": round(self.edge_offload_fraction, 4),
             "provenance": self.provenance,
@@ -96,7 +101,11 @@ class EnterpriseCompositeCurve:
             "description": self.description,
             "hardware_composition": self.hardware_composition,
             "amdahl_serial_floor_ms": round(self.amdahl_serial_floor_ms, 3),
-            "amdahl_max_interactivity_tok_s": round(self.amdahl_max_interactivity_tok_s, 2),
+            "amdahl_max_interactivity_tok_s": (
+                round(self.amdahl_max_interactivity_tok_s, 2)
+                if math.isfinite(self.amdahl_max_interactivity_tok_s)
+                else None
+            ),
             "provenance": self.provenance,
             "points": [p.to_dict() for p in self.points],
         }
