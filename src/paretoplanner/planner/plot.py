@@ -296,10 +296,20 @@ def plot_frontier(
                 depthshade=False,
             )
         if dossier.modelled_frontier:
+            ordered_mod = sorted(dossier.modelled_frontier, key=lambda p: p.cost_usd_per_1m)
+            ax3d.plot(
+                [p.cost_usd_per_1m for p in ordered_mod],
+                [p.latency_p95_ms for p in ordered_mod],
+                [p.quality for p in ordered_mod],
+                color=_MODELLED_COLOR,
+                linestyle="--",
+                linewidth=1.6,
+                alpha=0.85,
+            )
             ax3d.scatter(
-                [p.cost_usd_per_1m for p in dossier.modelled_frontier],
-                [p.latency_p95_ms for p in dossier.modelled_frontier],
-                [p.quality for p in dossier.modelled_frontier],
+                [p.cost_usd_per_1m for p in ordered_mod],
+                [p.latency_p95_ms for p in ordered_mod],
+                [p.quality for p in ordered_mod],
                 marker="o",
                 facecolor="none",
                 edgecolor=_MODELLED_COLOR,
@@ -308,10 +318,20 @@ def plot_frontier(
                 depthshade=False,
             )
         if dossier.measured_frontier:
+            ordered_meas = sorted(dossier.measured_frontier, key=lambda p: p.cost_usd_per_1m)
+            ax3d.plot(
+                [p.cost_usd_per_1m for p in ordered_meas],
+                [p.latency_p95_ms for p in ordered_meas],
+                [p.quality for p in ordered_meas],
+                color=_MEASURED_COLOR,
+                linestyle="-",
+                linewidth=2.0,
+                alpha=0.9,
+            )
             ax3d.scatter(
-                [p.cost_usd_per_1m for p in dossier.measured_frontier],
-                [p.latency_p95_ms for p in dossier.measured_frontier],
-                [p.quality for p in dossier.measured_frontier],
+                [p.cost_usd_per_1m for p in ordered_meas],
+                [p.latency_p95_ms for p in ordered_meas],
+                [p.quality for p in ordered_meas],
                 marker="o",
                 facecolor=_MEASURED_COLOR,
                 edgecolor=_MEASURED_EDGE,
@@ -384,9 +404,19 @@ def plot_frontier(
                 zorder=2,
             )
         if dossier.modelled_frontier:
+            ordered_mod = sorted(dossier.modelled_frontier, key=lambda p: p.cost_usd_per_1m)
+            ax_cl.plot(
+                [p.cost_usd_per_1m for p in ordered_mod],
+                [p.latency_p95_ms for p in ordered_mod],
+                color=_MODELLED_COLOR,
+                linestyle="--",
+                linewidth=1.6,
+                alpha=0.85,
+                zorder=3,
+            )
             ax_cl.scatter(
-                [p.cost_usd_per_1m for p in dossier.modelled_frontier],
-                [p.latency_p95_ms for p in dossier.modelled_frontier],
+                [p.cost_usd_per_1m for p in ordered_mod],
+                [p.latency_p95_ms for p in ordered_mod],
                 marker="o",
                 facecolor="none",
                 edgecolor=_MODELLED_COLOR,
@@ -394,16 +424,48 @@ def plot_frontier(
                 s=72,
                 zorder=4,
             )
+            for idx, pt in enumerate(ordered_mod):
+                lbl = pt.label or str(pt.config.get("target", ""))
+                if lbl:
+                    ax_cl.annotate(
+                        lbl,
+                        (pt.cost_usd_per_1m, pt.latency_p95_ms),
+                        textcoords="offset points",
+                        xytext=(6, 6 if idx % 2 == 0 else -12),
+                        fontsize=7.5,
+                        color=_MODELLED_COLOR,
+                    )
         if dossier.measured_frontier:
+            ordered_meas = sorted(dossier.measured_frontier, key=lambda p: p.cost_usd_per_1m)
+            ax_cl.plot(
+                [p.cost_usd_per_1m for p in ordered_meas],
+                [p.latency_p95_ms for p in ordered_meas],
+                color=_MEASURED_COLOR,
+                linestyle="-",
+                linewidth=2.0,
+                alpha=0.9,
+                zorder=4,
+            )
             ax_cl.scatter(
-                [p.cost_usd_per_1m for p in dossier.measured_frontier],
-                [p.latency_p95_ms for p in dossier.measured_frontier],
+                [p.cost_usd_per_1m for p in ordered_meas],
+                [p.latency_p95_ms for p in ordered_meas],
                 marker="o",
                 facecolor=_MEASURED_COLOR,
                 edgecolor=_MEASURED_EDGE,
                 s=76,
                 zorder=5,
             )
+            for idx, pt in enumerate(ordered_meas):
+                lbl = pt.label or str(pt.config.get("target", ""))
+                if lbl:
+                    ax_cl.annotate(
+                        lbl,
+                        (pt.cost_usd_per_1m, pt.latency_p95_ms),
+                        textcoords="offset points",
+                        xytext=(6, -12 if idx % 2 == 0 else 6),
+                        fontsize=7.5,
+                        color=_MEASURED_EDGE,
+                    )
         if unscored:
             ax_cl.scatter(
                 [p.cost_usd_per_1m for p in unscored],
@@ -418,6 +480,7 @@ def plot_frontier(
         cl_handles = list(handles)
         if amdahl_info is not None:
             floor_ms, amdahl_label = amdahl_info
+            ax_cl.axhspan(0, floor_ms, color="#fef3c7", alpha=0.35, zorder=1)
             ax_cl.axhline(
                 y=floor_ms,
                 color=_AMDAHL_COLOR,
@@ -488,9 +551,19 @@ def plot_frontier(
                 zorder=2,
             )
         if dossier.modelled_frontier:
+            ordered_mod = sorted(dossier.modelled_frontier, key=lambda p: p.cost_usd_per_1m)
+            ax_cq.plot(
+                [p.cost_usd_per_1m for p in ordered_mod],
+                [p.quality for p in ordered_mod],
+                color=_MODELLED_COLOR,
+                linestyle="--",
+                linewidth=1.6,
+                alpha=0.85,
+                zorder=3,
+            )
             ax_cq.scatter(
-                [p.cost_usd_per_1m for p in dossier.modelled_frontier],
-                [p.quality for p in dossier.modelled_frontier],
+                [p.cost_usd_per_1m for p in ordered_mod],
+                [p.quality for p in ordered_mod],
                 marker="o",
                 facecolor="none",
                 edgecolor=_MODELLED_COLOR,
@@ -499,9 +572,19 @@ def plot_frontier(
                 zorder=4,
             )
         if dossier.measured_frontier:
+            ordered_meas = sorted(dossier.measured_frontier, key=lambda p: p.cost_usd_per_1m)
+            ax_cq.plot(
+                [p.cost_usd_per_1m for p in ordered_meas],
+                [p.quality for p in ordered_meas],
+                color=_MEASURED_COLOR,
+                linestyle="-",
+                linewidth=2.0,
+                alpha=0.9,
+                zorder=4,
+            )
             ax_cq.scatter(
-                [p.cost_usd_per_1m for p in dossier.measured_frontier],
-                [p.quality for p in dossier.measured_frontier],
+                [p.cost_usd_per_1m for p in ordered_meas],
+                [p.quality for p in ordered_meas],
                 marker="o",
                 facecolor=_MEASURED_COLOR,
                 edgecolor=_MEASURED_EDGE,
