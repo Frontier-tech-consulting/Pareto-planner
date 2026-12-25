@@ -22,11 +22,13 @@ imported lazily inside :func:`plot_frontier`.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from paretoplanner.evidence import EvidenceStatus
 from paretoplanner.planner.core import FrontierPoint, PlanDossier
+from paretoplanner.simulate.composite import EnterpriseCompositeCurve
 
 _MEASURED_COLOR = "#0f766e"
 _MEASURED_EDGE = "#134e4a"
@@ -616,4 +618,181 @@ def plot_frontier(
     return outputs
 
 
-__all__ = ["plot_frontier"]
+_CURVE_PALETTE: tuple[str, ...] = (
+    "#15803d",  # emerald
+    "#b91c1c",  # crimson
+    "#1d4ed8",  # royal blue
+    "#7e22ce",  # purple
+    "#c2410c",  # burnt orange
+    "#0f766e",  # teal
+)
+
+
+def plot_composite_curves(
+    curves: Sequence[EnterpriseCompositeCurve],
+    out_dir: str | Path,
+    *,
+    prefix: str = "enterprise_composite",
+    title: str | None = None,
+) -> dict[str, Path]:
+    """Render whole-enterprise composite Pareto curves (Interactivity vs. Tokens/$1 TCO).
+
+    Each curve represents a complete heterogeneous enterprise system (edge tier
+    + WAN/data plane + KV-cache + cloud accelerator pool) swept across
+    concurrency, with a stage-derived Amdahl interactivity ceiling.
+
+    Provenance encoding matches :func:`plot_frontier`:
+    - Solid line + filled circles = ``measured``
+    - Dashed line + hollow circles = ``modelled``
+    """
+    matplotlib, plt, _ = _require_matplotlib()
+    target_dir = Path(out_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    non_empty = [c for c in curves if c.points]
+    if not non_empty:
+        raise ValueError("plot_composite_curves requires at least one non-empty curve")
+
+    rc_overrides = {
+        "svg.hashsalt": "paretoplanner-v1",
+        "font.family": "DejaVu Sans",
+        "axes.grid": True,
+        "grid.alpha": 0.25,
+    }
+
+    with matplotlib.rc_context(rc_overrides):
+        fig, ax = plt.subplots(figsize=(11.0, 6.2))
+        workload_label = non_empty[0].workload_name
+        ax.set_title(
+            title or f"Whole-Enterprise Composite Pareto Curves — {workload_label}",
+            pad=14,
+            fontsize=12,
+            fontweight="bold",
+        )
+        ax.set_xlabel("P90 Interactivity (tok/s/user)", fontsize=10.5)
+        ax.set_ylabel("Total Tokens per $1 TCO (M tok/$)", fontsize=10.5)
+
+        measured_curves = 0
+        modelled_curves = 0
+        total_points = 0
+        finite_ceilings: list[tuple[str, float, float]] = []
+
+        for idx, curve in enumerate(non_empty):
+            color = _CURVE_PALETTE[idx % len(_CURVE_PALETTE)]
+            is_measured = curve.provenance == EvidenceStatus.MEASURED.value
+            if is_measured:
+                measured_curves += 1
+            else:
+                modelled_curves += 1
+
+            pts = sorted(curve.points, key=lambda p: p.concurrency)
+            total_points += len(pts)
+            xs = [p.interactivity_tok_s_per_user for p in pts]
+            ys_m = [p.tokens_per_dollar_tco / 1e6 for p in pts]
+
+            label = f"{curve.environment_name} [{curve.provenance}] — {curve.hardware_composition}"
+            ax.plot(
+                xs,
+                ys_m,
+                color=color,
+                linestyle="-" if is_measured else "--",
+                linewidth=2.2,
+                marker="o",
+                markersize=6.0,
+                markerfacecolor=color if is_measured else "white",
+                markeredgecolor=color,
+                markeredgewidth=1.6,
+                label=label,
+                zorder=4,
+            )
+
+            # Callout badge at the median concurrency point on the curve
+            mid = pts[len(pts) // 2]
+            ax.annotate(
+                f"{curve.environment_name} (c={mid.concurrency})",
+                xy=(mid.interactivity_tok_s_per_user, mid.tokens_per_dollar_tco / 1e6),
+                xytext=(8, 6 if idx % 2 == 0 else -14),
+                textcoords="offset points",
+                fontsize=8.0,
+                fontweight="bold",
+                color=color,
+                bbox={"boxstyle": "round,pad=0.22", "facecolor": "white", "edgecolor": color, "alpha": 0.9},
+                zorder=5,
+            )
+
+            if curve.amdahl_max_interactivity_tok_s < 1e9:
+                finite_ceilings.append(
+                    (
+                        curve.environment_name,
+                        curve.amdahl_max_interactivity_tok_s,
+                        curve.amdahl_serial_floor_ms,
+                    )
+                )
+
+        # Draw tightest stage-derived Amdahl interactivity ceiling if within visible range
+        if finite_ceilings:
+            max_x = max(p.interactivity_tok_s_per_user for c in non_empty for p in c.points)
+            cname, ceil_x, floor_ms = min(finite_ceilings, key=lambda item: item[1])
+            if ceil_x <= max_x * 3.0:
+                ax.axvline(
+                    x=ceil_x,
+                    color=_AMDAHL_COLOR,
+                    linestyle="--",
+                    linewidth=1.6,
+                    zorder=3,
+                )
+                right_edge = max(max_x * 1.15, ceil_x * 1.1)
+                ax.axvspan(ceil_x, right_edge, color="#fef3c7", alpha=0.30, zorder=1)
+                ax.annotate(
+                    f"Amdahl ceiling ({cname}): {ceil_x:.0f} tok/s/user\n(serial floor: {floor_ms:.1f} ms)",
+                    xy=(ceil_x, 0.92),
+                    xycoords=("data", "axes fraction"),
+                    xytext=(-8, 0),
+                    textcoords="offset points",
+                    ha="right",
+                    va="top",
+                    fontsize=8.0,
+                    color=_AMDAHL_COLOR,
+                    bbox={"boxstyle": "round,pad=0.28", "facecolor": "#fffbeb", "edgecolor": _AMDAHL_COLOR},
+                )
+
+        ax.text(
+            0.985,
+            0.97,
+            "Better ↗",
+            transform=ax.transAxes,
+            ha="right",
+            va="top",
+            fontsize=9.0,
+            fontweight="bold",
+            color="#0f172a",
+            bbox={"boxstyle": "round,pad=0.3", "facecolor": "#f1f5f9", "edgecolor": "#cbd5e1"},
+        )
+
+        ax.legend(
+            loc="upper center",
+            bbox_to_anchor=(0.5, -0.14),
+            ncol=1,
+            fontsize=8.0,
+            framealpha=0.95,
+        )
+        footer = (
+            f"Workload: {workload_label}  |  curves: {len(non_empty)} "
+            f"(measured: {measured_curves}, modelled: {modelled_curves})  ·  "
+            f"operating points: {total_points}  ·  filled = measured, hollow/dashed = modelled"
+        )
+        fig.text(0.5, 0.01, footer, ha="center", va="bottom", fontsize=8.0, color="#334155")
+        fig.subplots_adjust(bottom=0.28, top=0.91, left=0.09, right=0.97)
+
+        svg_path = target_dir / f"{prefix}_interactivity_vs_tco.svg"
+        png_path = target_dir / f"{prefix}_interactivity_vs_tco.png"
+        _save_deterministic(fig, svg_path, png_path)
+        plt.close(fig)
+
+    return {
+        "composite_svg": svg_path,
+        "composite_png": png_path,
+    }
+
+
+__all__ = ["plot_composite_curves", "plot_frontier"]
