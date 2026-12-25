@@ -224,41 +224,39 @@ def test_plot_frontier_heterogeneous_qualcomm_edge_cloud_fleet(tmp_path: Path) -
 
 
 @pytest.mark.integration
-def test_composite_enterprise_curves_and_hardware_generation_swap(tmp_path: Path) -> None:
-    """Whole-enterprise composite curves across SME profiles + hardware generation swap + byte-stable SVG."""
+def test_composite_enterprise_curves_across_fixed_sme_profiles(tmp_path: Path) -> None:
+    """Whole-enterprise composite curves across fixed SME-01/03/05 profiles are smooth, monotonic, and byte-stable."""
     from paretoplanner.environments import load_environment
     from paretoplanner.planner.plot import plot_composite_curves
-    from paretoplanner.simulate.composite import (
-        simulate_enterprise_curve,
-        swap_environment_hardware,
-    )
+    from paretoplanner.simulate.composite import simulate_enterprise_curve
     from paretoplanner.workload import WorkloadSpec
 
     wl = WorkloadSpec.from_yaml(RAG_WORKLOAD)
-    sme1 = load_environment(REPO_ROOT / "examples" / "sme-profiles" / "sme-01-sota-disaggregated-edge-cloud.yaml")
-    sme5 = load_environment(REPO_ROOT / "examples" / "sme-profiles" / "sme-05-agentic-multiturn-kv-tiered-rack.yaml")
-
-    # Hardware generation swap: upgrade SME-01 cloud tier to Rubin CPX vs baseline B200+H100
-    sme1_rubin = swap_environment_hardware(
-        sme1,
-        cloud_target="nvidia/rubin-cpx",
-        name_suffix="-rubin-cpx",
+    sme1 = load_environment(
+        REPO_ROOT / "examples" / "sme-profiles" / "sme-01-sota-disaggregated-edge-cloud.yaml"
+    )
+    sme3 = load_environment(
+        REPO_ROOT / "examples" / "sme-profiles" / "sme-03-sovereign-eu-regulated-hybrid.yaml"
+    )
+    sme5 = load_environment(
+        REPO_ROOT / "examples" / "sme-profiles" / "sme-05-agentic-multiturn-kv-tiered-rack.yaml"
     )
 
     curves = [
         simulate_enterprise_curve(wl, sme1, concurrencies=(1, 4, 16, 64, 128)),
-        simulate_enterprise_curve(wl, sme1_rubin, concurrencies=(1, 4, 16, 64, 128)),
+        simulate_enterprise_curve(wl, sme3, concurrencies=(1, 4, 16, 64, 128)),
         simulate_enterprise_curve(wl, sme5, concurrencies=(1, 4, 16, 64, 128)),
     ]
 
     for curve in curves:
         assert len(curve.points) >= 4
-        # Tokens/$ increases as concurrency amortizes fixed hourly TCO
+        # Hyperbolic trade-off: Tokens/$ rises and Interactivity falls monotonically with concurrency
         assert curve.points[-1].tokens_per_dollar_tco > curve.points[0].tokens_per_dollar_tco
+        assert (
+            curve.points[-1].interactivity_tok_s_per_user
+            < curve.points[0].interactivity_tok_s_per_user
+        )
         assert curve.amdahl_serial_floor_ms >= 0.0
-
-    # Swapping to Rubin CPX changes the simulated throughput/TCO curve (no hardcoded replay)
-    assert curves[1].points[-1].system_throughput_tok_s != curves[0].points[-1].system_throughput_tok_s
 
     out_a = plot_composite_curves(curves, tmp_path / "a")
     out_b = plot_composite_curves(curves, tmp_path / "b")

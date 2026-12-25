@@ -34,8 +34,19 @@ from paretoplanner.targets import QuantId, get, get_backend, resolve
 from paretoplanner.workload import ModelArchSpec, WorkloadSpec
 
 _HOURS_PER_MONTH = 730.0
-_DEFAULT_CONCURRENCIES: tuple[int, ...] = (1, 2, 4, 8, 16, 32, 64, 128, 256)
+_DEFAULT_CONCURRENCIES: tuple[int, ...] = (1, 2, 4, 8, 16, 32, 64, 128, 256, 512)
 _KV_BYTES_PER_ELEM = 1.0  # FP8/INT8 KV default; scaled by quant when higher
+#: Default on-device SLM architecture for HybridEnvironment edge tiers when no
+#: separate ``edge_workload`` is supplied (matches Spec 13 "small specialised
+#: model / draft tier" declaration on HybridEnvironment).
+_DEFAULT_EDGE_SLM_ARCH = ModelArchSpec(
+    params_b=1.5,
+    num_layers=28,
+    num_heads=12,
+    num_kv_heads=2,
+    head_dim=128,
+    hidden_size=1536,
+)
 
 
 @dataclass(frozen=True)
@@ -193,18 +204,29 @@ def _eval_rack_at_concurrency(
             decode_efficiency=eff.decode_efficiency,
         )
         if not res.feasible or res.decode_tok_s_per_device is None:
-            continue
+            # Fail the full rack point when any declared node class hits VRAM OOM so
+            # heterogeneous racks never snap backwards when a smaller-VRAM tier drops out.
+            return None
         node_tok_s = float(res.decode_tok_s_per_device) * node.count
-        total_tok_s += node_tok_s
-        weighted_prefill_num += node_tok_s * float(res.prefill_ms or 0.0)
-        weighted_itl_num += node_tok_s * float(res.itl_p95_ms or 0.0)
+        # Continuous-batching prefill/decode sharing penalty (Sarathi-Serve):
+        # concurrent prefill chunks consume a fraction of decode step time.
+        prefill_ms = float(res.prefill_ms or 0.0)
+        itl_ms = float(res.itl_p95_ms or 0.0)
+        decode_window_ms = max(1.0, output_tokens * itl_ms)
+        cb_overhead = 1.0 + min(2.0, (concurrency * prefill_ms) / (decode_window_ms * max(1, node.count)))
+        eff_itl_ms = itl_ms * cb_overhead
+        eff_tok_s = node_tok_s / cb_overhead
+
+        total_tok_s += eff_tok_s
+        weighted_prefill_num += eff_tok_s * prefill_ms
+        weighted_itl_num += eff_tok_s * eff_itl_ms
         active_nodes.append(
             {
                 "target": node.target,
                 "count": node.count,
                 "tp_degree": node.tp_degree,
                 "quant": quant.value if isinstance(quant, QuantId) else str(quant),
-                "tok_s": round(node_tok_s, 1),
+                "tok_s": round(eff_tok_s, 1),
                 "bound": res.bound,
             }
         )
@@ -244,8 +266,8 @@ def _eval_edge_at_concurrency(
         backend = get_backend(backend_key)
         quant = QuantId.QNN_W8A8 if dev.numerics.weight_dtype == "w8" else QuantId.QNN_W4A16
         eff = stage_efficiencies(target, backend, quant=quant, calibration=cal)
-        # Edge devices operate at low local batch (capped by device concurrency)
-        edge_batch = max(1, min(concurrency, 4))
+        # Per-device concurrency scales smoothly with system concurrency across the fleet
+        edge_batch = max(1, min(32, (concurrency + dev.count - 1) // max(1, dev.count // 4 or 1)))
         res = evaluate_roofline(
             target=target,
             backend=backend,
@@ -309,7 +331,12 @@ def simulate_enterprise_curve(
         raise ValueError(f"kv_cache_hit_rate must be in [0.0, 1.0), got {kv_cache_hit_rate!r}")
 
     arch = resolve_model_arch(workload)
-    edge_arch = resolve_model_arch(edge_workload) if edge_workload is not None else arch
+    if edge_workload is not None:
+        edge_arch = resolve_model_arch(edge_workload)
+    elif isinstance(environment, HybridEnvironment):
+        edge_arch = _DEFAULT_EDGE_SLM_ARCH
+    else:
+        edge_arch = arch
     prompt_tokens = int(
         (workload.traffic.input_tokens_min + workload.traffic.input_tokens_max) // 2
     )
@@ -364,7 +391,7 @@ def simulate_enterprise_curve(
                 concurrency=conc,
                 calibration_records=calibration_records,
             )
-            if cloud_eval is None and edge_eval is None:
+            if cloud_eval is None or edge_eval is None:
                 continue
 
             c_tok_s, c_prefill_ms, c_itl_ms, c_hr_usd, c_meta = (
