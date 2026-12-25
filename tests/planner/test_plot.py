@@ -15,6 +15,7 @@ from paretoplanner.planner.plot import plot_frontier
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RAG_WORKLOAD = REPO_ROOT / "examples" / "quickscale-rag.yaml"
 RACK_ENV = REPO_ROOT / "examples" / "rack-quickscale-90gpu.yaml"
+QUALCOMM_FLEET_ENV = REPO_ROOT / "examples" / "fleet-qualcomm-edge-cloud.yaml"
 
 
 def _sample_mixed_dossier() -> PlanDossier:
@@ -190,3 +191,33 @@ def test_plot_frontier_actual_enterprise_rack_use_case(tmp_path: Path) -> None:
     assert "Amdahl ceiling:" in cl_svg
     assert "Cost (USD / 1M tokens)" in cl_svg
     assert "Latency p95 (ms)" in cl_svg
+
+
+@pytest.mark.integration
+def test_plot_frontier_heterogeneous_qualcomm_edge_cloud_fleet(tmp_path: Path) -> None:
+    """End-to-end federated test: cloud GPUs + Qualcomm AI Hub Snapdragon edge processors."""
+    from paretoplanner.pipeline import evaluate_pipeline
+
+    result = evaluate_pipeline(
+        workload=RAG_WORKLOAD,
+        environment=QUALCOMM_FLEET_ENV,
+        allow_modelled=True,
+    )
+    dossier = dict(result.dossier)
+    dossier["amdahl_ceiling"] = amdahl_ceiling(
+        {
+            "llm_prefill_decode": 310.0,
+            "vector_retrieval_qdrant": 95.0,
+            "reranker_cross_encoder": 65.0,
+            "edge_npu_routing_and_gateway": 30.0,
+        },
+        optimized_component="llm_prefill_decode",
+        optimized_speedup=2.0,
+    )
+
+    outputs = plot_frontier(dossier, tmp_path, prefix="qualcomm_edge_cloud")
+    assert len(outputs) == 6
+    cl_svg = outputs["cost_vs_latency_svg"].read_text(encoding="utf-8")
+    assert "modelled: 4" in cl_svg
+    assert "unscored: 2" in cl_svg
+    assert "Amdahl ceiling:" in cl_svg
