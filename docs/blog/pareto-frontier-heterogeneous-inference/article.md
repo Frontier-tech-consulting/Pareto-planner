@@ -164,9 +164,10 @@ uv run python tools/check_no_vendor_branches.py
 uv run python tools/check_provenance_honesty.py
 ```
 
-To preview the interactive explorer locally after generating the plots:
+To regenerate `composite_data.json` (with itemized regional CapEx, power, WAN cost ledgers, and L0 datasheet cross-references), static SVG/PNG plots, and the interactive explorer locally:
 
 ```bash
+uv run --extra plot python tools/build_composite_explorer.py
 python3 -m http.server 8792 --directory dist/s4.2-pareto-plots
 ```
 
