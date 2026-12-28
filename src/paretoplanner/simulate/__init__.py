@@ -8,6 +8,12 @@ from paretoplanner.simulate.calibrate import (
     CalibrationReport,
     calibrate_efficiencies,
 )
+from paretoplanner.simulate.composite import (
+    CompositeCurvePoint,
+    EnterpriseCompositeCurve,
+    simulate_enterprise_curve,
+    swap_environment_hardware,
+)
 from paretoplanner.simulate.efficiencies import (
     EfficiencyBasis,
     StageEfficiencies,
@@ -39,6 +45,8 @@ __all__ = [
     "TTFT_P95_MULTIPLIER",
     "VRAM_USABLE_FRACTION",
     "CalibrationReport",
+    "CompositeCurvePoint",
+    "EnterpriseCompositeCurve",
     "InfeasiblePartitionError",
     "PartitionPlan",
     "QuantFormat",
@@ -51,5 +59,7 @@ __all__ = [
     "partition_prefill_decode",
     "resolve_model_arch",
     "simulate",
+    "simulate_enterprise_curve",
     "stage_efficiencies",
+    "swap_environment_hardware",
 ]
